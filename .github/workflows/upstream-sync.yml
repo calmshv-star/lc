@@ -52,6 +52,10 @@ jobs:
           git fetch origin "$branch" || true
           if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
             git switch -c "$branch" "origin/$branch"
+            if ! git merge-base --is-ancestor origin/main HEAD; then
+              git merge --no-ff --no-edit origin/main
+              git push origin "$branch"
+            fi
           else
             git switch -c "$branch" origin/main
 
@@ -95,8 +99,9 @@ jobs:
             fi
           fi
 
-          run_count=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow custom-ci.yml --branch "$branch" --limit 1 --json databaseId --jq 'length')
-          if [[ "$run_count" == "0" ]]; then
+          branch_sha=$(git rev-parse HEAD)
+          last_run_sha=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow custom-ci.yml --branch "$branch" --limit 1 --json headSha --jq '.[0].headSha // empty')
+          if [[ "$last_run_sha" != "$branch_sha" ]]; then
             gh workflow run custom-ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
           fi
 
