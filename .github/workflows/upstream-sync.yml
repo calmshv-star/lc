@@ -79,9 +79,9 @@ jobs:
             git push --set-upstream origin "$branch"
           fi
 
-          pr_url=$(gh pr list --base main --head "$branch" --state open --json url --jq '.[0].url // empty')
+          pr_url=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$branch" --state open --json url --jq '.[0].url // empty')
           if [[ -z "$pr_url" ]]; then
-            if ! pr_url=$(gh pr create --base main --head "$branch" \
+            if ! pr_url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
               --title "sync: upstream $short" \
               --body "Automated merge of immisterio/Lampac at \`$UPSTREAM_SHA\`. The custom-owned \`.github\` tree is preserved. CI and protected staging validation are required before merge."); then
               pr_url="https://github.com/${GITHUB_REPOSITORY}/compare/main...${branch}?expand=1"
@@ -95,9 +95,9 @@ jobs:
             fi
           fi
 
-          run_count=$(gh run list --workflow custom-ci.yml --branch "$branch" --limit 1 --json databaseId --jq 'length')
+          run_count=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow custom-ci.yml --branch "$branch" --limit 1 --json databaseId --jq 'length')
           if [[ "$run_count" == "0" ]]; then
-            gh workflow run custom-ci.yml --ref "$branch"
+            gh workflow run custom-ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
           fi
 
           echo "pr_url=$pr_url" >> "$GITHUB_OUTPUT"
