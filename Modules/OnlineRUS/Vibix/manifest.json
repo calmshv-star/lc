@@ -3,6 +3,7 @@
   "dynamic": true,
   "tree": [
     "Controller.cs",
+    "HlsPlaylistRewriter.cs",
     "Model.cs",
     "ModInit.cs"
   ]

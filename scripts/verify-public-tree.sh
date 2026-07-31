@@ -27,6 +27,12 @@ assert conf["Alloha"]["token"].startswith("REPLACE_ME")
 assert conf["Alloha"]["secret_token"].startswith("REPLACE_ME")
 assert conf["Spectre"]["enable"] is False
 assert conf["Phantom"]["enable"] is False
+
+vibix_dir = Path("Modules/OnlineRUS/Vibix")
+vibix_manifest = json.loads((vibix_dir / "manifest.json").read_text(encoding="utf-8"))
+vibix_tree = vibix_manifest["tree"]
+assert "HlsPlaylistRewriter.cs" in vibix_tree
+assert all((vibix_dir / relative).is_file() for relative in vibix_tree)
 PY
 
 if [[ -n "${VERIFY_BASE_SHA:-}" ]] && git cat-file -e "${VERIFY_BASE_SHA}^{commit}" 2>/dev/null; then
