@@ -1,0 +1,8 @@
+{
+  "enable": true,
+  "dynamic": true,
+  "tree": [
+    "HeaderAwareApnConf.cs",
+    "ModInit.cs"
+  ]
+}

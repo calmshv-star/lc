@@ -212,6 +212,40 @@ public class OnlineApiController : BaseController
             return null;
         }
 
+        async Task<(string imdb, string kp)> getAllohaByTmdb(long tmdbId, int mediaSerial)
+        {
+            var bearer = HeadersModel.Init(
+                ("Authorization", $"Bearer 04941a9a3ca3ac16e2b4327347bbc1"),
+                ("Accept", "application/json")
+            );
+
+            var root = await Http.Get<JObject>(
+                $"https://apbugall.org/v2/movies/search?tmdb={tmdbId}",
+                timeoutSeconds: 5,
+                headers: bearer
+            );
+
+            JToken data = root?["data"];
+            string category = data?["category"]?["slug"]?.Value<string>();
+            if (string.IsNullOrEmpty(category))
+                return default;
+
+            bool isSerial = category is not "movie" and not "anime";
+            if (mediaSerial >= 0 && (mediaSerial == 1) != isSerial)
+                return default;
+
+            string resolvedImdb = data?["ids"]?["imdb"]?.Value<string>();
+            string resolvedKp = data?["ids"]?["kp"]?.Value<string>();
+
+            if (string.IsNullOrWhiteSpace(resolvedImdb) ||
+                !long.TryParse(resolvedKp, out long kp) || kp <= 0)
+            {
+                return default;
+            }
+
+            return (resolvedImdb, resolvedKp);
+        }
+
         async Task<string> getTabus(string imdb)
         {
             string kpid = null;
@@ -307,6 +341,21 @@ public class OnlineApiController : BaseController
                                 await sqlDb.SaveChangesLocks();
                             }
                         }
+                    }
+                }
+
+                // TMDB DNS/API access is often filtered on RU networks.  The
+                // existing Alloha resolver accepts the TMDB id directly and
+                // provides both external ids, so keep source discovery working
+                // when the primary TMDB request cannot be completed.
+                if (string.IsNullOrWhiteSpace(imdb_id) && kinopoisk_id == 0)
+                {
+                    var resolved = await getAllohaByTmdb(_testid, serial);
+                    if (!string.IsNullOrWhiteSpace(resolved.imdb) &&
+                        long.TryParse(resolved.kp, out long resolvedKp) && resolvedKp > 0)
+                    {
+                        imdb_id = resolved.imdb;
+                        kinopoisk_id = resolvedKp;
                     }
                 }
             }

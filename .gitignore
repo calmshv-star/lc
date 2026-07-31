@@ -367,6 +367,26 @@ healthchecksdb
 # Mac OS
 .DS_Store
 
+# Production-only Lampac/APN state
+**/current.conf
+**/init.conf
+**/passwd
+**/apn.secret
+**/aeskey
+**/Playwright.sql*
+**/*.sqlite*
+**/*.db-wal
+**/*.db-shm
+**/.env
+**/.env.*
+**/*.pem
+**/*.pfx
+**/*.key
+**/*.har
+**/*.trace
+**/logs/
+**/backups/
+
 # Allow GStreamer portable runtime bin
 !/Modules/GStreamer/
 !/Modules/GStreamer/gst-libs/
