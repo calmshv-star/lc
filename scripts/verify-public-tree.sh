@@ -29,5 +29,11 @@ assert conf["Spectre"]["enable"] is False
 assert conf["Phantom"]["enable"] is False
 PY
 
-git diff --check
+if [[ -n "${VERIFY_BASE_SHA:-}" ]] && git cat-file -e "${VERIFY_BASE_SHA}^{commit}" 2>/dev/null; then
+  git diff --check "${VERIFY_BASE_SHA}..HEAD"
+elif git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+  git diff --check HEAD^..HEAD
+else
+  git diff --check
+fi
 echo "public-tree verification passed"

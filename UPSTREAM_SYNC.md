@@ -7,7 +7,7 @@ merged, never force-pushed over production history.
 
 ```bash
 git remote add upstream https://github.com/immisterio/Lampac.git
-git fetch upstream main --tags
+git fetch --no-tags upstream main
 ```
 
 `origin` points to `calmshv-star/lc`; `upstream` is fetch-only.
@@ -15,17 +15,25 @@ git fetch upstream main --tags
 ## Update flow
 
 1. Run the `Upstream sync` workflow or create a branch named
-   `sync/upstream-YYYYMMDD-SHA` from `main`.
-2. Merge `upstream/main` into that branch with `--no-ff`.
-3. Resolve conflicts without replacing the custom APN/source changes.
-4. Run the public-tree guard, .NET builds, Nginx syntax check and staging HLS
-   tests.
-5. Merge the pull request into `main` only after the staging server passes.
-6. Tag the deployed commit as `custom-YYYY.MM.DD.N` and record the upstream
+   `sync/upstream-SHA` from `main`.
+2. Merge the exact full SHA of `upstream/main` into that branch with
+   `--no-ff`. The `.github` tree is custom-owned and is always restored from
+   `main`; upstream workflows never receive repository write permissions.
+3. Resolve any conflict outside `.github` manually without replacing the
+   custom APN/source changes.
+4. Run the public-tree guard, whitespace check, njs syntax check and .NET
+   builds. The workflow dispatches `Custom CI` explicitly for the sync commit.
+5. Approve and run the protected staging checks for Nginx and HLS
+   master/variant/segment playback, CORS and qualities.
+6. Merge the pull request into protected `main` only after all required checks
+   and the owner review pass.
+7. Tag the deployed commit as `custom-YYYY.MM.DD.N` and record the upstream
    SHA in the release notes.
 
 Do not rebase published production commits. Rebase is acceptable only for an
 unpublished feature branch.
 
-The scheduled workflow opens an update PR when upstream advances. A conflict
-stops the workflow and requires manual resolution; it never deploys directly.
+The scheduled workflow is idempotent for each upstream SHA. It reuses an
+existing branch/PR, opens an update PR only when upstream advances, and never
+deploys directly. A conflict outside `.github` stops the workflow and requires
+manual resolution.

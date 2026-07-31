@@ -6,16 +6,30 @@ on:
     branches: [main, "sync/**", "feature/**"]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: custom-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Verify public tree
-        run: bash scripts/verify-public-tree.sh
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          dotnet-version: "10.0.x"
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify public tree
+        env:
+          VERIFY_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bash scripts/verify-public-tree.sh
+      - name: Validate njs syntax
+        run: node --check ops/nginx/njs/apn.js
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: "10.0.302"
       - name: Restore
         run: dotnet restore NextGen.slnx
       - name: Build solution

@@ -5,7 +5,12 @@ on:
   schedule:
     - cron: "17 4 * * 1"
 
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
 permissions:
+  actions: write
   contents: write
   pull-requests: write
 
@@ -13,30 +18,78 @@ jobs:
   merge-upstream:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # This job only performs Git operations. It never executes upstream code.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - name: Fetch upstream
+        id: upstream
         run: |
+          set -euo pipefail
           git remote add upstream https://github.com/immisterio/Lampac.git
-          git fetch upstream main --tags
+          git fetch --no-tags upstream main
+          upstream_sha=$(git rev-parse FETCH_HEAD)
+          [[ "$upstream_sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$upstream_sha" >> "$GITHUB_OUTPUT"
       - name: Create synchronization branch
         id: sync
         env:
           GH_TOKEN: ${{ github.token }}
+          UPSTREAM_SHA: ${{ steps.upstream.outputs.sha }}
         run: |
-          if git merge-base --is-ancestor upstream/main origin/main; then
+          set -euo pipefail
+
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" origin/main; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          short=$(git rev-parse --short upstream/main)
-          branch="sync/upstream-$(date -u +%Y%m%d)-$short"
+
+          short=${UPSTREAM_SHA:0:12}
+          branch="sync/upstream-$short"
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git switch -c "$branch" origin/main
-          git merge --no-ff --no-edit upstream/main
-          git push --set-upstream origin "$branch"
-          gh pr create --base main --head "$branch" \
-            --title "sync: upstream $short" \
-            --body "Automated merge of immisterio/Lampac main. CI and staging validation are required before merge."
+
+          git fetch origin "$branch" || true
+          if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+            git switch -c "$branch" "origin/$branch"
+          else
+            git switch -c "$branch" origin/main
+
+            merge_status=0
+            git merge --no-ff --no-commit "$UPSTREAM_SHA" || merge_status=$?
+            if [[ "$merge_status" -ne 0 ]]; then
+              conflicts=$(git diff --name-only --diff-filter=U)
+              outside_github=$(printf '%s\n' "$conflicts" | grep -v '^\.github/' || true)
+              if [[ -n "$outside_github" ]]; then
+                echo "Manual resolution is required for:" >&2
+                printf '%s\n' "$outside_github" >&2
+                git merge --abort
+                exit 1
+              fi
+            fi
+
+            # Workflow and repository-policy files are custom-owned. Keep the
+            # exact main version even when upstream changes or adds .github files.
+            while IFS= read -r github_path; do
+              [[ -z "$github_path" ]] || git rm -- "$github_path"
+            done < <(git diff --name-only --diff-filter=A origin/main -- .github || true)
+            git restore --source=origin/main --staged --worktree -- .github
+            git add -A
+            git commit -m "sync: upstream $UPSTREAM_SHA"
+            git push --set-upstream origin "$branch"
+          fi
+
+          pr_url=$(gh pr list --base main --head "$branch" --state open --json url --jq '.[0].url // empty')
+          if [[ -z "$pr_url" ]]; then
+            pr_url=$(gh pr create --base main --head "$branch" \
+              --title "sync: upstream $short" \
+              --body "Automated merge of immisterio/Lampac at \`$UPSTREAM_SHA\`. The custom-owned \`.github\` tree is preserved. CI and protected staging validation are required before merge.")
+          fi
+
+          run_count=$(gh run list --workflow custom-ci.yml --branch "$branch" --limit 1 --json databaseId --jq 'length')
+          if [[ "$run_count" == "0" ]]; then
+            gh workflow run custom-ci.yml --ref "$branch"
+          fi
+
+          echo "pr_url=$pr_url" >> "$GITHUB_OUTPUT"
           echo "changed=true" >> "$GITHUB_OUTPUT"
