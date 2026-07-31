@@ -81,9 +81,18 @@ jobs:
 
           pr_url=$(gh pr list --base main --head "$branch" --state open --json url --jq '.[0].url // empty')
           if [[ -z "$pr_url" ]]; then
-            pr_url=$(gh pr create --base main --head "$branch" \
+            if ! pr_url=$(gh pr create --base main --head "$branch" \
               --title "sync: upstream $short" \
-              --body "Automated merge of immisterio/Lampac at \`$UPSTREAM_SHA\`. The custom-owned \`.github\` tree is preserved. CI and protected staging validation are required before merge.")
+              --body "Automated merge of immisterio/Lampac at \`$UPSTREAM_SHA\`. The custom-owned \`.github\` tree is preserved. CI and protected staging validation are required before merge."); then
+              pr_url="https://github.com/${GITHUB_REPOSITORY}/compare/main...${branch}?expand=1"
+              echo "::warning::The repository token cannot create pull requests. Open $pr_url"
+              {
+                echo "### Upstream update is ready"
+                echo
+                echo "GitHub blocked automatic PR creation for the workflow token."
+                echo "[Create the protected sync PR manually]($pr_url)."
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
 
           run_count=$(gh run list --workflow custom-ci.yml --branch "$branch" --limit 1 --json databaseId --jq 'length')

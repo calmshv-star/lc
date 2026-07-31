@@ -34,6 +34,8 @@ Do not rebase published production commits. Rebase is acceptable only for an
 unpublished feature branch.
 
 The scheduled workflow is idempotent for each upstream SHA. It reuses an
-existing branch/PR, opens an update PR only when upstream advances, and never
-deploys directly. A conflict outside `.github` stops the workflow and requires
-manual resolution.
+existing branch/PR and attempts to open an update PR only when upstream
+advances. Some GitHub account policies block PR creation by the workflow token;
+in that case the run still validates the sync branch and publishes a ready-to-
+use `Create PR` comparison link in its summary. It never deploys directly. A
+conflict outside `.github` stops the workflow and requires manual resolution.
