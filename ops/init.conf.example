@@ -1,0 +1,55 @@
+{
+  "HeaderAwareApn": {
+    "enable": true,
+    "host": "http://SERVER_IP:8975",
+    "secret": "REPLACE_ME_WITH_AT_LEAST_32_RANDOM_CHARACTERS",
+    "ttl": 21600
+  },
+  "Alloha": {
+    "enable": true,
+    "token": "REPLACE_ME_ALLOHA_API_TOKEN",
+    "secret_token": "REPLACE_ME_ALLOHA_SECRET_TOKEN",
+    "localip": true,
+    "m4s": true,
+    "reserve": true,
+    "streamproxy": true
+  },
+  "Collaps": {
+    "enable": true,
+    "streamproxy": true,
+    "dash": false,
+    "encoder": true
+  },
+  "HDVB": {
+    "enable": true
+  },
+  "Kinobase": {
+    "enable": true,
+    "streamproxy": true
+  },
+  "Vibix": {
+    "enable": true,
+    "streamproxy": true
+  },
+  "VideoDB": {
+    "enable": true
+  },
+  "Zetflix": {
+    "enable": true
+  },
+  "ZetflixDB": {
+    "enable": true
+  },
+  "Spectre": {
+    "enable": false,
+    "m4s": true,
+    "mux": true,
+    "streamproxy": true
+  },
+  "Phantom": {
+    "enable": false,
+    "m4s": true,
+    "streamproxy": true
+  },
+  "disableEng": false
+}

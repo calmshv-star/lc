@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_dir=$(git rev-parse --show-toplevel)
+cd "$repo_dir"
+
+forbidden=$(git ls-files | grep -E '(^|/)(current\.conf|init\.conf|passwd|apn\.secret|aeskey|Playwright\.sql.*|\.env(\..*)?)$' || true)
+if [[ -n "$forbidden" ]]; then
+  echo "Forbidden runtime files are tracked:" >&2
+  echo "$forbidden" >&2
+  exit 1
+fi
+
+if git grep -n -E '178\.217\.98\.63|91\.212\.150\.253' -- . ':!scripts/verify-public-tree.sh'; then
+  echo "Production IP found in the public tree" >&2
+  exit 1
+fi
+
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+path = Path("ops/init.conf.example")
+conf = json.loads(path.read_text(encoding="utf-8"))
+assert conf["HeaderAwareApn"]["secret"].startswith("REPLACE_ME")
+assert conf["Alloha"]["token"].startswith("REPLACE_ME")
+assert conf["Alloha"]["secret_token"].startswith("REPLACE_ME")
+assert conf["Spectre"]["enable"] is False
+assert conf["Phantom"]["enable"] is False
+PY
+
+git diff --check
+echo "public-tree verification passed"

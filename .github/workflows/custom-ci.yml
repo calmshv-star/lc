@@ -1,0 +1,23 @@
+name: Custom CI
+
+on:
+  push:
+    branches: [main, "sync/**", "feature/**"]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify public tree
+        run: bash scripts/verify-public-tree.sh
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Restore
+        run: dotnet restore NextGen.slnx
+      - name: Build solution
+        run: dotnet build NextGen.slnx -c Release --no-restore
+      - name: Build HeaderAwareApn
+        run: dotnet build Modules/Proxy/HeaderAwareApn/HeaderAwareApn.csproj -c Release
