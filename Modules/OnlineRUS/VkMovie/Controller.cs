@@ -96,28 +96,22 @@ public class VkMovieController : BaseOnlineController
                     name.Contains("серия") || name.Contains("серий"))
                     continue;
 
-                if (string.IsNullOrEmpty(video.files.mp4_2160) &&
-                    string.IsNullOrEmpty(video.files.mp4_1440) &&
-                    string.IsNullOrEmpty(video.files.mp4_1080) &&
-                    string.IsNullOrEmpty(video.files.mp4_720))
-                    continue;
-
                 var streams = new StreamQualityTpl();
 
-                void append(string url, string quality)
+                void append(string url, int height)
                 {
-                    if (!string.IsNullOrEmpty(url))
-                        streams.Append(HostStreamProxy(url), quality);
+                    if (!string.IsNullOrEmpty(url) && StreamQualityCap.Allows(height, init.maxquality))
+                        streams.Append(HostStreamProxy(url), $"{height}p");
                 }
 
-                append(video.files.mp4_2160, "2160p");
-                append(video.files.mp4_1440, "1440p");
-                append(video.files.mp4_1080, "1080p");
-                append(video.files.mp4_720, "720p");
-                append(video.files.mp4_480, "480p");
-                append(video.files.mp4_360, "360p");
-                append(video.files.mp4_240, "240p");
-                append(video.files.mp4_144, "144p");
+                append(video.files.mp4_2160, 2160);
+                append(video.files.mp4_1440, 1440);
+                append(video.files.mp4_1080, 1080);
+                append(video.files.mp4_720, 720);
+                append(video.files.mp4_480, 480);
+                append(video.files.mp4_360, 360);
+                append(video.files.mp4_240, 240);
+                append(video.files.mp4_144, 144);
 
                 if (streams.IsEmpty)
                     continue;

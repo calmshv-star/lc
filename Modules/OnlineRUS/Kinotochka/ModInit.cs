@@ -53,7 +53,7 @@ public class ModInit : IModuleLoaded, IModuleOnline
     {
         return e.balanser switch
         {
-            "kinotochka" => " ~ 720p",
+            "kinotochka" => $" ~ {StreamQualityCap.DisplayMaximum(720, conf.maxquality)}",
             _ => null
         };
     }

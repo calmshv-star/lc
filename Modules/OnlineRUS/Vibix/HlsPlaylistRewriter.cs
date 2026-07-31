@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 using System.Text.RegularExpressions;
+using Shared.Services;
 
 namespace Vibix;
 
@@ -11,10 +13,16 @@ public static class HlsPlaylistRewriter
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled
     );
 
+    static readonly Regex ResolutionRegex = new(
+        @"(?:^|,)\s*RESOLUTION\s*=\s*[""']?(?<width>[0-9]+)\s*x\s*(?<height>[0-9]+)[""']?",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled
+    );
+
     public static string Rewrite(
         string playlist,
         Uri playlistUri,
-        Func<string, string> rewrite)
+        Func<string, string> rewrite,
+        int maxquality = 0)
     {
         if (string.IsNullOrEmpty(playlist))
             return playlist;
@@ -26,6 +34,8 @@ public static class HlsPlaylistRewriter
         }
 
         ArgumentNullException.ThrowIfNull(rewrite);
+
+        playlist = FilterMasterPlaylist(playlist, maxquality);
 
         var output = new StringBuilder(playlist.Length + 256);
         int cursor = 0;
@@ -64,6 +74,109 @@ public static class HlsPlaylistRewriter
         }
 
         return output.ToString();
+    }
+
+    static string FilterMasterPlaylist(string playlist, int maxquality)
+    {
+        if (!StreamQualityCap.IsEnabled(maxquality))
+            return playlist;
+
+        string newline = playlist.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        string[] lines = Regex.Split(playlist, "\r?\n");
+        bool hasPrimary = false;
+        bool hasIframe = false;
+
+        foreach (string line in lines)
+        {
+            string tag = TagName(line);
+            hasPrimary |= tag == "#EXT-X-STREAM-INF";
+            hasIframe |= tag == "#EXT-X-I-FRAME-STREAM-INF";
+        }
+
+        if (!hasPrimary && !hasIframe)
+            return playlist;
+
+        var output = new List<string>(lines.Length);
+        int keptPrimary = 0;
+        int keptIframe = 0;
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i];
+            string tag = TagName(line);
+
+            if (tag == "#EXT-X-STREAM-INF")
+            {
+                int uriIndex = VariantUriIndex(lines, i);
+                if (TryResolutionHeight(line, out int height) &&
+                    StreamQualityCap.Allows(height, maxquality))
+                {
+                    keptPrimary++;
+                    output.Add(line);
+                }
+                else
+                {
+                    i = uriIndex;
+                }
+
+                continue;
+            }
+
+            if (tag == "#EXT-X-I-FRAME-STREAM-INF")
+            {
+                if (TryResolutionHeight(line, out int height) &&
+                    StreamQualityCap.Allows(height, maxquality))
+                {
+                    keptIframe++;
+                    output.Add(line);
+                }
+
+                continue;
+            }
+
+            output.Add(line);
+        }
+
+        if ((hasPrimary && keptPrimary == 0) ||
+            (!hasPrimary && hasIframe && keptIframe == 0))
+        {
+            throw new InvalidOperationException("HLS master has no variant within the configured quality cap.");
+        }
+
+        return string.Join(newline, output);
+    }
+
+    static string TagName(string line)
+    {
+        string trimmed = line.Trim();
+        int colon = trimmed.IndexOf(':');
+        return (colon < 0 ? trimmed : trimmed[..colon]).ToUpperInvariant();
+    }
+
+    static int VariantUriIndex(string[] lines, int streamInfoIndex)
+    {
+        for (int i = streamInfoIndex + 1; i < lines.Length; i++)
+        {
+            string trimmed = lines[i].Trim();
+            if (trimmed.Length == 0)
+                continue;
+
+            if (trimmed[0] == '#')
+                break;
+
+            return i;
+        }
+
+        throw new InvalidOperationException("HLS variant is missing its URI.");
+    }
+
+    static bool TryResolutionHeight(string line, out int height)
+    {
+        height = 0;
+        Match match = ResolutionRegex.Match(line);
+        return match.Success &&
+            int.TryParse(match.Groups["height"].Value, out height) &&
+            height > 0;
     }
 
     static string RewriteLine(

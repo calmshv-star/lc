@@ -21,7 +21,8 @@
     "encoder": true
   },
   "HDVB": {
-    "enable": true
+    "enable": true,
+    "maxquality": 720
   },
   "Kinobase": {
     "enable": true,
@@ -29,16 +30,36 @@
   },
   "Vibix": {
     "enable": true,
-    "streamproxy": true
+    "streamproxy": true,
+    "maxquality": 720
   },
   "VideoDB": {
-    "enable": true
+    "enable": true,
+    "maxquality": 720
   },
   "Zetflix": {
-    "enable": true
+    "enable": true,
+    "maxquality": 720
   },
   "ZetflixDB": {
-    "enable": true
+    "enable": true,
+    "maxquality": 720
+  },
+  "CDNvideohub": {
+    "enable": true,
+    "maxquality": 720
+  },
+  "VkMovie": {
+    "enable": true,
+    "maxquality": 720
+  },
+  "RutubeMovie": {
+    "enable": true,
+    "maxquality": 720
+  },
+  "Kinotochka": {
+    "enable": true,
+    "maxquality": 720
   },
   "Spectre": {
     "enable": false,

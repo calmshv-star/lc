@@ -10,6 +10,7 @@ Included changes:
 - an Nginx/njs media data plane with CORS normalization and bounded retries;
 - source fixes for Alloha/ShowyENG, HDVB, Zetflix/ZetflixDB, Vibix and
   CDNVideoHub;
+- per-provider `maxquality`, strict 720p APN filtering and hardened password-override redirect handling;
 - a voice-priority Lampa plugin;
 - hardened Nginx, systemd, sysctl, nftables and resolver templates.
 

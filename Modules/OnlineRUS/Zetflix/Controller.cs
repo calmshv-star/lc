@@ -45,6 +45,9 @@ namespace Zetflix
             if (kinopoisk_id == 0)
                 return OnError();
 
+            if (await IsRequestBlocked(rch: false))
+                return badInitMsg;
+
             if (checksearch)
             {
                 if (PlaywrightBrowser.Status == PlaywrightStatus.disabled)
@@ -55,9 +58,6 @@ namespace Zetflix
 
             if (PlaywrightBrowser.Status == PlaywrightStatus.disabled)
                 return OnError();
-
-            if (await IsRequestBlocked(rch: false))
-                return badInitMsg;
 
             string ztfhost = await goHost(init.host);
             string log = $"{HttpContext.Request.Path.Value}\n\nstart init\n";
@@ -200,7 +200,7 @@ namespace Zetflix
                             if (origsource)
                                 return Json(seedSerial);
 
-                            return ContentTpl(oninvk.Tpl(seedSerial, seasonCount, id, kinopoisk_id, title, original_title, t, s, vast: init.vast));
+                            return ContentTpl(oninvk.Tpl(seedSerial, seasonCount, id, kinopoisk_id, title, original_title, t, s, vast: init.vast, maxquality: init.maxquality));
                         }
                     }
 
@@ -212,7 +212,7 @@ namespace Zetflix
                             if (origsource)
                                 return Json(fallbackSerial);
 
-                            return ContentTpl(oninvk.Tpl(fallbackSerial, 1, id, kinopoisk_id, title, original_title, t, s, vast: init.vast));
+                            return ContentTpl(oninvk.Tpl(fallbackSerial, 1, id, kinopoisk_id, title, original_title, t, s, vast: init.vast, maxquality: init.maxquality));
                         }
                     }
 
@@ -245,7 +245,7 @@ namespace Zetflix
                     if (origsource)
                         return Json(seedSerial);
 
-                    return ContentTpl(oninvk.Tpl(seedSerial, seasonCount, id, kinopoisk_id, title, original_title, t, s, vast: init.vast));
+                    return ContentTpl(oninvk.Tpl(seedSerial, seasonCount, id, kinopoisk_id, title, original_title, t, s, vast: init.vast, maxquality: init.maxquality));
                 }
             }
 
@@ -290,7 +290,7 @@ namespace Zetflix
                 });
             }
 
-            return ContentTpl(oninvk.Tpl(content, number_of_seasons, id, kinopoisk_id, title, original_title, t, s, vast: init.vast));
+            return ContentTpl(oninvk.Tpl(content, number_of_seasons, id, kinopoisk_id, title, original_title, t, s, vast: init.vast, maxquality: init.maxquality));
         }
 
         async ValueTask<int> NumberOfSeasons(long kinopoisk_id, long id, string title, string original_title, string uid)
@@ -823,11 +823,13 @@ namespace Zetflix
                     continue;
 
                 var streamquality = new StreamQualityTpl();
-                foreach (var item in source.qualitys.OrderByDescending(i => i.Key))
+                foreach (var item in source.qualitys
+                    .Where(i => StreamQualityCap.Allows(i.Key, init.maxquality))
+                    .OrderByDescending(i => i.Key))
                     streamquality.Append(HostStreamProxy(item.Value, headers: source.headers), $"{item.Key}p");
 
                 var selected = streamquality.Firts();
-                if (string.IsNullOrEmpty(selected.link))
+                if (string.IsNullOrEmpty(selected?.link))
                     continue;
 
                 string voiceTitle = string.IsNullOrWhiteSpace(source.title) ? "По умолчанию" : source.title;
@@ -971,11 +973,11 @@ namespace Zetflix
             if (kinopoisk_id == 0 || s <= 0 || e <= 0 || string.IsNullOrWhiteSpace(t))
                 return OnError();
 
-            if (PlaywrightBrowser.Status == PlaywrightStatus.disabled)
-                return OnError();
-
             if (await IsRequestBlocked(rch: false))
                 return badInitMsg;
+
+            if (PlaywrightBrowser.Status == PlaywrightStatus.disabled)
+                return OnError();
 
             string ztfhost = await goHost(init.host);
             var cache = await InvokeCache($"zetflix:live_serial:v9:{kinopoisk_id}:{s}:{e}:{t}:{proxyManager?.CurrentProxyIp}", 2,
@@ -986,11 +988,13 @@ namespace Zetflix
                 return OnError();
 
             var streamquality = new StreamQualityTpl();
-            foreach (var item in cache.qualitys.OrderByDescending(i => i.Key))
+            foreach (var item in cache.qualitys
+                .Where(i => StreamQualityCap.Allows(i.Key, init.maxquality))
+                .OrderByDescending(i => i.Key))
                 streamquality.Append(HostStreamProxy(item.Value, headers: cache.headers), $"{item.Key}p");
 
             var selected = streamquality.Firts();
-            if (string.IsNullOrWhiteSpace(selected.link))
+            if (string.IsNullOrWhiteSpace(selected?.link))
                 return OnError();
 
             if (play)

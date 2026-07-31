@@ -6,6 +6,7 @@ using Shared.Services;
 using System;
 using System.Buffers.Text;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -33,7 +34,8 @@ public sealed class ModInit : IModuleLoaded
         "showyeng",
         "RutubeMovie",
         "VkMovie",
-        "CDNvideohub"
+        "CDNvideohub",
+        "Kinotochka"
     };
 
     static readonly HashSet<string> allowedHeaders = new(StringComparer.OrdinalIgnoreCase)
@@ -372,13 +374,24 @@ public sealed class ModInit : IModuleLoaded
         string plugin,
         out Dictionary<string, string> metadata)
     {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
         metadata = null;
 
-        if (!plugin.Equals("Spectre", StringComparison.OrdinalIgnoreCase))
-            return true;
+        if (e?.conf?.maxquality > 0)
+        {
+            if (!StreamQualityCap.IsValid(e.conf.maxquality))
+                return false;
 
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        bool hasMetadata = false;
+            values["q"] = e.conf.maxquality.ToString(CultureInfo.InvariantCulture);
+        }
+
+        if (!plugin.Equals("Spectre", StringComparison.OrdinalIgnoreCase))
+        {
+            metadata = values.Count > 0 ? values : null;
+            return true;
+        }
+
+        bool hasSpectreMetadata = false;
 
         if (e?.headers != null)
         {
@@ -395,7 +408,7 @@ public sealed class ModInit : IModuleLoaded
                 if (key == null)
                     continue;
 
-                hasMetadata = true;
+                hasSpectreMetadata = true;
                 string value = header.val?.Trim();
                 int maxLength = key == "r" ? 16 : 128;
 
@@ -406,13 +419,15 @@ public sealed class ModInit : IModuleLoaded
             }
         }
 
-        if (!hasMetadata)
-            return true;
-
-        if (values.Count != 3)
+        if (hasSpectreMetadata &&
+            (!values.ContainsKey("s") ||
+             !values.ContainsKey("t") ||
+             !values.ContainsKey("r")))
+        {
             return false;
+        }
 
-        metadata = values;
+        metadata = values.Count > 0 ? values : null;
         return true;
     }
 

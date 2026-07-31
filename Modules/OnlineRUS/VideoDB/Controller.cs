@@ -74,7 +74,7 @@ public class VideoDBController : BaseOnlineController
             goto rhubFallback;
 
         return ContentTpl(cache,
-            () => oninvk.Tpl(cache.Value, accsArgs(string.Empty), uri, title, original_title, t, s, sid, rjson, rch?.enable == true)
+            () => oninvk.Tpl(cache.Value, accsArgs(string.Empty), uri, title, original_title, t, s, sid, rjson, rch?.enable == true, init.maxquality)
         );
     }
 
@@ -207,6 +207,8 @@ public class VideoDBController : BaseOnlineController
         proxyManager?.Success();
 
         string hls = HostStreamProxy(cache.Value);
+        if (string.IsNullOrEmpty(hls))
+            return OnError("qualitycap");
 
         if (play)
             return RedirectToPlay(hls);

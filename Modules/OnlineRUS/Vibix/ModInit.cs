@@ -17,7 +17,8 @@ public class ModInit : IModuleLoaded, IModuleOnline
 
     public List<ModuleOnlineItem> Invoke(HttpContext httpContext, RequestModel requestInfo, string host, OnlineEventsModel args)
     {
-        if (PlaywrightBrowser.Status == PlaywrightStatus.disabled)
+        bool hasOverride = !string.IsNullOrEmpty(conf.overridehost) || conf.overridehosts?.Length > 0;
+        if (!hasOverride && PlaywrightBrowser.Status == PlaywrightStatus.disabled)
             return null;
 
         return new List<ModuleOnlineItem>()
@@ -60,7 +61,7 @@ public class ModInit : IModuleLoaded, IModuleOnline
     {
         return e.balanser switch
         {
-            "vibix" => " ~ 1080p",
+            "vibix" => $" ~ {StreamQualityCap.DisplayMaximum(1080, conf.maxquality)}",
             _ => null
         };
     }

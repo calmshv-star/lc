@@ -26,3 +26,33 @@ installation.
 
 Run `nginx -t` before every reload. Deploy module source and operational files
 from the same Git tag so the APN token format and Nginx decoder stay in sync.
+
+## Strict quality cap and an override worker
+
+Set `maxquality` in each provider section to enforce a maximum video height.
+The production profile uses `720` for `HDVB`, `Zetflix`, `ZetflixDB`,
+`VideoDB`, `CDNvideohub`, `VkMovie`, `RutubeMovie`, `Kinotochka` and `Vibix`.
+Explicit MP4/HLS quality lists are filtered before a default is selected. For
+master HLS playlists the signed APN context carries the cap and njs removes
+higher variants. A master with only higher or unknown-resolution variants is
+rejected; ordinary media playlists, audio tracks and subtitles are unchanged.
+
+Deploy both `nginx/njs/apn.js` and `nginx/njs/hls-quality.js` to
+`/etc/nginx/njs/`. Run `node scripts/test-apn-quality-cap.mjs` before reload.
+
+To process a provider on another Lampac instance, configure the public-facing
+instance with the remote Lampac origin only:
+
+```json
+"Zetflix": {
+  "overridehost": "https://REMOTE_LAMPAC_ORIGIN",
+  "overridepasswd": "REMOTE_PASSWD_VALUE",
+  "maxquality": 720
+}
+```
+
+`overridepasswd` is the value of the remote Lampac `passwd` file, not an
+account/database password. Set the same `maxquality` on the worker (and under
+`VideoDB` for `ZetflixDB`). Restrict the worker port to the gateway address and
+use HTTPS or a private tunnel. Password-bearing override requests do not follow
+external redirects, so the credential is not forwarded to a media CDN.

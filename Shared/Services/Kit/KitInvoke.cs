@@ -73,6 +73,7 @@ public static class KitInvoke
 
             update<string>("overridehost", v => init.overridehost = v);
             update<string>("overridepasswd", v => init.overridepasswd = v);
+            update<int>("maxquality", v => init.maxquality = v);
             if (userconf.ContainsKey("overridehosts"))
                 init.overridehosts = userconf["overridehosts"].ToObject<string[]>();
 

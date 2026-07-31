@@ -115,9 +115,13 @@ public class RutubeMovieController : BaseOnlineController
         if (IsRhubFallback(cache))
             goto rhubFallback;
 
+        string stream = HostStreamProxy(cache.Value);
+        if (string.IsNullOrEmpty(stream))
+            return OnError("qualitycap");
+
         return ContentTo(VideoTpl.ToJson(
             "play",
-            HostStreamProxy(cache.Value),
+            stream,
             "auto",
             vast: init.vast,
             httpContext: HttpContext

@@ -122,6 +122,12 @@ public class BaseSettings : Iproxy, Istreamproxy, Icors, Igroup, ICloneable
 
     public string overridepasswd { get; set; }
 
+    /// <summary>
+    /// Maximum permitted video height. A value less than or equal to zero
+    /// disables the quality cap.
+    /// </summary>
+    public int maxquality { get; set; }
+
     public string host { get; set; }
 
     public string apihost { get; set; }

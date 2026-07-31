@@ -939,7 +939,7 @@ public static class Http
     #endregion
 
     #region BaseGet
-    async public static Task<(string content, HttpResponseMessage response)> BaseGet(string url, Encoding encoding = default, string cookie = null, string referer = null, int timeoutSeconds = 15, long MaxResponseContentBufferSize = 0, IReadOnlyList<HeadersModel> headers = null, WebProxy proxy = null, int httpversion = 1, bool statusCodeOK = true, bool weblog = true, CookieContainer cookieContainer = null, bool useDefaultHeaders = true, HttpContent body = null, HttpClient httpClient = null)
+    async public static Task<(string content, HttpResponseMessage response)> BaseGet(string url, Encoding encoding = default, string cookie = null, string referer = null, int timeoutSeconds = 15, long MaxResponseContentBufferSize = 0, IReadOnlyList<HeadersModel> headers = null, WebProxy proxy = null, int httpversion = 1, bool statusCodeOK = true, bool weblog = true, CookieContainer cookieContainer = null, bool useDefaultHeaders = true, HttpContent body = null, HttpClient httpClient = null, bool allowAutoRedirect = true)
     {
         var client = FriendlyHttp.MessageClient(
             httpversion switch
@@ -951,7 +951,8 @@ public static class Http
             HandlerOrNull(url, proxy, cookieContainer),
             out bool disposeHttpClient,
             MaxResponseContentBufferSize,
-            httpClient
+            httpClient,
+            allowAutoRedirect: allowAutoRedirect
         );
 
         try

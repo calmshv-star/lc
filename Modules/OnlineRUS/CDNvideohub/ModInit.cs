@@ -62,6 +62,8 @@ public class ModInit : IModuleLoaded, IModuleOnline
 
     string onlineApiQuality(EventOnlineApiQuality e)
     {
-        return e.balanser == "cdnvideohub" ? " ~ 1080p" : null;
+        return e.balanser == "cdnvideohub"
+            ? $" ~ {StreamQualityCap.DisplayMaximum(1080, conf.maxquality)}"
+            : null;
     }
 }

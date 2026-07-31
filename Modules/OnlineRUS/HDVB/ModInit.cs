@@ -70,7 +70,7 @@ public class ModInit : IModuleLoaded, IModuleOnline, IModuleOnlineSpider
     {
         return e.balanser switch
         {
-            "hdvb" => " ~ 1080p",
+            "hdvb" => $" ~ {StreamQualityCap.DisplayMaximum(1080, conf.maxquality)}",
             _ => null
         };
     }

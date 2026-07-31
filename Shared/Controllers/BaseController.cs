@@ -524,8 +524,13 @@ public class BaseController : Controller
 
     public string HostStreamProxy(BaseSettings conf, string uri, IReadOnlyList<HeadersModel> headers = null, WebProxy proxy = null, bool force_streamproxy = false, RchClient rch = null, bool forceMd5 = false, object userdata = null)
     {
-        if (!CoreInit.conf.serverproxy.enable || string.IsNullOrEmpty(uri) || conf == null)
+        if (string.IsNullOrEmpty(uri) || conf == null)
             return ClearStreamUri(uri);
+
+        bool requiresQualityCap = RequiresHeaderAwareQualityCap(conf, uri);
+
+        if (!CoreInit.conf.serverproxy.enable)
+            return requiresQualityCap ? null : ClearStreamUri(uri);
 
         if (EventListener.HostStreamProxy != null)
         {
@@ -535,10 +540,18 @@ public class BaseController : Controller
             foreach (Func<EventHostStreamProxy, string> handler in _eventsHostStreamProxy)
             {
                 string eventUri = handler.Invoke(em);
-                if (eventUri != null)
+                if (eventUri != null &&
+                    (!requiresQualityCap || eventUri.Contains("/apn/v3/", StringComparison.Ordinal)))
+                {
                     return eventUri;
+                }
             }
         }
+
+        // An opaque HLS master cannot be capped by the legacy byte proxy.
+        // Fail closed instead of silently exposing a higher rendition.
+        if (requiresQualityCap)
+            return null;
 
         if (conf.rhub && !conf.rhub_streamproxy)
             return ClearStreamUri(uri);
@@ -620,6 +633,22 @@ public class BaseController : Controller
                 return uri;
             }
         }
+    }
+
+    static bool RequiresHeaderAwareQualityCap(BaseSettings conf, string uri)
+    {
+        if (!StreamQualityCap.IsValid(conf.maxquality) || string.IsNullOrWhiteSpace(uri))
+            return false;
+
+        if (uri.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+            uri.Contains(".m3u#", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return conf.plugin?.Equals("HDVB", StringComparison.OrdinalIgnoreCase) == true ||
+            conf.plugin?.Equals("RutubeMovie", StringComparison.OrdinalIgnoreCase) == true ||
+            conf.plugin?.Equals("CDNvideohub", StringComparison.OrdinalIgnoreCase) == true;
     }
 
 
@@ -1070,27 +1099,63 @@ public class BaseController : Controller
             return new RedirectResult(overridehost);
         }
 
-        overridehost = Regex.Replace(overridehost, "^(https?://[^/]+)/.*", "$1");
+        if (!Uri.TryCreate(overridehost, UriKind.Absolute, out Uri overrideUri) ||
+            (overrideUri.Scheme != Uri.UriSchemeHttp && overrideUri.Scheme != Uri.UriSchemeHttps) ||
+            !string.IsNullOrEmpty(overrideUri.UserInfo))
+        {
+            return StatusCode(502);
+        }
+
+        overridehost = overrideUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
         string uri = overridehost + HttpContext.Request.Path.Value + HttpContext.Request.QueryString.Value;
 
         string clientip = requestInfo.IP;
         if (requestInfo.Country == null)
             clientip = await mylocalip();
 
-        string html = await Http.Get(uri, timeoutSeconds: 10, headers: HeadersModel.Init
-        (
-            ("lcrqpasswd", init.overridepasswd),
-            ("x-client-ip", clientip)
-        ));
+        var upstream = await Http.BaseGet(
+            uri,
+            timeoutSeconds: 10,
+            statusCodeOK: false,
+            allowAutoRedirect: false,
+            headers: HeadersModel.Init
+            (
+                ("lcrqpasswd", init.overridepasswd),
+                ("x-client-ip", clientip)
+            )
+        );
 
+        if (upstream.response == null)
+            return StatusCode(502);
+
+        int statusCode = (int)upstream.response.StatusCode;
+        if (statusCode is >= 300 and < 400)
+        {
+            string location = upstream.response.Headers.Location?.ToString();
+            if (!string.IsNullOrWhiteSpace(location))
+            {
+                if (Uri.TryCreate(overrideUri, location, out Uri redirectUri) &&
+                    redirectUri.GetLeftPart(UriPartial.Authority).Equals(overridehost, StringComparison.OrdinalIgnoreCase))
+                {
+                    location = host.TrimEnd('/') + redirectUri.PathAndQuery + redirectUri.Fragment;
+                }
+
+                HttpContext.Response.Headers.Location = location;
+            }
+
+            return StatusCode(statusCode);
+        }
+
+        string html = upstream.content;
         if (html == null)
-            return new ContentResult() { StatusCode = 502, Content = string.Empty };
+            return StatusCode(statusCode >= 400 ? statusCode : 502);
 
         html = Regex.Replace(html, "\"(https?://[^/]+/proxy/)", "\"_tmp_ $1");
-        html = Regex.Replace(html, $"\"{overridehost}", $"\"{host}");
+        html = Regex.Replace(html, $"\"{Regex.Escape(overridehost)}", $"\"{host}");
         html = html.Replace("\"_tmp_ ", "\"");
 
-        return ContentTo(html);
+        HttpContext.Response.StatusCode = statusCode;
+        return ContentTo(html, upstream.response.Content?.Headers?.ContentType?.ToString());
     }
     #endregion
 

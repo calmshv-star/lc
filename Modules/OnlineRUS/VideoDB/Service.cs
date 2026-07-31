@@ -1,8 +1,10 @@
 using Shared.Models.Templates;
+using Shared.Services;
 using Shared.Services.RxEnumerate;
 using Shared.Services.Utilities;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Web;
@@ -73,7 +75,7 @@ public struct VideoDBInvoke
     #endregion
 
     #region Html
-    public ITplResult Tpl(EmbedModel root, string args, string uri, string title, string original_title, string t, short s, short sid, bool rjson, bool rhub = false)
+    public ITplResult Tpl(EmbedModel root, string args, string uri, string title, string original_title, string t, short s, short sid, bool rjson, bool rhub = false, int maxquality = 0)
     {
         if (root?.pl == null || root.pl.Length == 0)
             return default;
@@ -91,13 +93,14 @@ public struct VideoDBInvoke
                 if (string.IsNullOrWhiteSpace(pl.title))
                     continue;
 
-                if (pl.streams == null)
+                List<StreamQualityDto> streams = pl.streams;
+                if (streams == null)
                 {
                     string file = pl.file;
                     if (string.IsNullOrWhiteSpace(file))
                         continue;
 
-                    pl.streams = new List<StreamQualityDto>(5);
+                    streams = new List<StreamQualityDto>(5);
 
                     foreach (Match m in Regex.Matches(file, $"\\[(Авто|2160|1440|1080|720|480|360)p?\\]([^\"\\,\\[ ]+)"))
                     {
@@ -105,23 +108,31 @@ public struct VideoDBInvoke
                         if (string.IsNullOrEmpty(link))
                             continue;
 
-                        pl.streams.Add(new(
+                        string quality = m.Groups[1].Value;
+                        streams.Add(new(
                             host + $"lite/videodb/manifest.m3u8?link={AesTo.Encrypt(link)}",
-                            file.Contains("2160p") ? "2160" : file.Contains("1080p") ? "1080" : file.Contains("720p") ? "720" : "480"
+                            int.TryParse(quality, out _) ? $"{quality}p" : quality
                         ));
                     }
 
-                    pl.streams.Reverse();
+                    pl.streams = streams;
                 }
 
-                if (pl.streams.Count == 0)
+                var allowedStreams = streams
+                    .Where(i => StreamQualityCap.Allows(i.quality, maxquality))
+                    .OrderByDescending(i => StreamQualityCap.TryParseHeight(i.quality, out int height) ? height : 0)
+                    .ToList();
+
+                if (allowedStreams.Count == 0)
                     continue;
+
+                var selected = allowedStreams[0];
 
                 if (rhub)
                 {
                     mtpl.Append(
                         pl.title,
-                        pl.streams[0].link.Replace("/manifest.m3u8", "/manifest"),
+                        selected.link.Replace("/manifest.m3u8", "/manifest"),
                         "call"
                     );
                 }
@@ -129,8 +140,9 @@ public struct VideoDBInvoke
                 {
                     mtpl.Append(
                         pl.title,
-                        pl.streams[0].link + args,
-                        quality: pl.streams[0].quality
+                        selected.link + args,
+                        quality: selected.quality,
+                        streamquality: new StreamQualityTpl(allowedStreams, linkPredicate: link => link + args)
                     );
                 }
             }
@@ -146,7 +158,10 @@ public struct VideoDBInvoke
 
             if (s == -1)
             {
-                var tpl = new SeasonTpl(root.quality, root.pl.Length);
+                string displayQuality = StreamQualityCap.IsEnabled(maxquality)
+                    ? $"{maxquality}p"
+                    : root.quality;
+                var tpl = new SeasonTpl(displayQuality, root.pl.Length);
 
                 for (int i = 0; i < root.pl.Length; i++)
                 {
@@ -207,13 +222,14 @@ public struct VideoDBInvoke
                         if (string.IsNullOrWhiteSpace(episode.title))
                             continue;
 
-                        if (pl.streams == null)
+                        List<StreamQualityDto> streams = pl.streams;
+                        if (streams == null)
                         {
                             string file = pl.file;
                             if (string.IsNullOrWhiteSpace(file))
                                 continue;
 
-                            pl.streams = new List<StreamQualityDto>(5);
+                            streams = new List<StreamQualityDto>(5);
 
                             foreach (Match m in Regex.Matches(file, $"\\[(1080|720|480|360)p?\\]([^\"\\,\\[ ]+)"))
                             {
@@ -221,21 +237,28 @@ public struct VideoDBInvoke
                                 if (string.IsNullOrEmpty(link))
                                     continue;
 
-                                pl.streams.Add(new(
+                                streams.Add(new(
                                     host + $"lite/videodb/manifest.m3u8?serial=true&link={AesTo.Encrypt(link)}",
                                     $"{m.Groups[1].Value}p"
                                 ));
                             }
 
-                            pl.streams.Reverse();
+                            pl.streams = streams;
                         }
 
-                        if (pl.streams.Count == 0)
+                        var allowedStreams = streams
+                            .Where(i => StreamQualityCap.Allows(i.quality, maxquality))
+                            .OrderByDescending(i => StreamQualityCap.TryParseHeight(i.quality, out int height) ? height : 0)
+                            .ToList();
+
+                        if (allowedStreams.Count == 0)
                             continue;
+
+                        var selected = allowedStreams[0];
 
                         if (rhub)
                         {
-                            string streamlink = rhub ? pl.streams[0].link : null;
+                            string streamlink = selected.link;
 
                             if (streamlink != null)
                             {
@@ -257,8 +280,8 @@ public struct VideoDBInvoke
                                 title ?? original_title,
                                 s,
                                 Regex.Match(episode.title, "^([0-9]+)").Groups[1].Value,
-                                pl.streams[0].link + args,
-                                streamquality: new StreamQualityTpl(pl.streams, linkPredicate: link => link + args)
+                                selected.link + args,
+                                streamquality: new StreamQualityTpl(allowedStreams, linkPredicate: link => link + args)
                             );
                         }
                     }

@@ -1,5 +1,6 @@
 using Shared.Models.Base;
 using Shared.Models.Templates;
+using Shared.Services;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -116,7 +117,7 @@ namespace Zetflix
             return number_of_seasons;
         }
 
-        public ITplResult Tpl(EmbedModel root, int number_of_seasons, long id, long kinopoisk_id, string title, string original_title, string t, int s, bool isbwa = false, bool rjson = false, VastConf vast = null)
+        public ITplResult Tpl(EmbedModel root, int number_of_seasons, long id, long kinopoisk_id, string title, string original_title, string t, int s, bool isbwa = false, bool rjson = false, VastConf vast = null, int maxquality = 0)
         {
             if (root?.pl == null || root.pl.Count == 0)
                 return default;
@@ -137,6 +138,12 @@ namespace Zetflix
 
                     foreach (Match m in Regex.Matches(file, "\\[(1080|720|480|360)p?\\]([^\\[\\|,\n\r\t ]+\\.(mp4|m3u8))"))
                     {
+                        if (!int.TryParse(m.Groups[1].Value, out int height) ||
+                            !StreamQualityCap.Allows(height, maxquality))
+                        {
+                            continue;
+                        }
+
                         string link = m.Groups[2].Value;
                         if (string.IsNullOrEmpty(link))
                             continue;
@@ -152,7 +159,9 @@ namespace Zetflix
                         streamquality.Insert(onstreamfile.Invoke(link), $"{m.Groups[1].Value}p");
                     }
 
-                    mtpl.Append(name, streamquality.Firts().link, streamquality: streamquality, vast: vast);
+                    var selected = streamquality.Firts();
+                    if (!string.IsNullOrEmpty(selected?.link))
+                        mtpl.Append(name, selected.link, streamquality: streamquality, vast: vast);
                 }
 
                 return mtpl;
@@ -163,7 +172,10 @@ namespace Zetflix
 
             if (s == -1)
             {
-                var tpl = new SeasonTpl(root.quality);
+                string displayQuality = StreamQualityCap.IsEnabled(maxquality)
+                    ? $"{maxquality}p"
+                    : root.quality;
+                var tpl = new SeasonTpl(displayQuality);
 
                 for (int i = 1; i <= number_of_seasons; i++)
                 {

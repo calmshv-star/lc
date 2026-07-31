@@ -15,7 +15,8 @@ namespace Zetflix
 
         public List<ModuleOnlineItem> Invoke(HttpContext httpContext, RequestModel requestInfo, string host, OnlineEventsModel args)
         {
-            if (PlaywrightBrowser.Status == PlaywrightStatus.disabled || args.kinopoisk_id <= 0)
+            bool hasOverride = !string.IsNullOrEmpty(conf.overridehost) || conf.overridehosts?.Length > 0;
+            if ((!hasOverride && PlaywrightBrowser.Status == PlaywrightStatus.disabled) || args.kinopoisk_id <= 0)
                 return null;
 
             return new List<ModuleOnlineItem>()
@@ -53,7 +54,7 @@ namespace Zetflix
         {
             return e.balanser switch
             {
-                "zetflix" => " ~ 1080p",
+                "zetflix" => $" ~ {StreamQualityCap.DisplayMaximum(1080, conf.maxquality)}",
                 _ => null
             };
         }

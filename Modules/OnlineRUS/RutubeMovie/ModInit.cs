@@ -56,7 +56,7 @@ public class ModInit : IModuleLoaded, IModuleOnline
     {
         return e.balanser switch
         {
-            "rutubemovie" => " ~ 2160p",
+            "rutubemovie" => $" ~ {StreamQualityCap.DisplayMaximum(2160, conf.maxquality)}",
             _ => null
         };
     }

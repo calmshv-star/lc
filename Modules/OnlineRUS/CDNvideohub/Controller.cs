@@ -215,6 +215,8 @@ public class CDNvideohubController : BaseOnlineController
             return OnError(cache.ErrorMsg);
 
         string link = HostStreamProxy(cache.Value);
+        if (string.IsNullOrEmpty(link))
+            return OnError("qualitycap");
 
         if (play)
             return RedirectToPlay(link);

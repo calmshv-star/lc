@@ -386,6 +386,8 @@ public class HDVBController : BaseOnlineController
             return OnError(cache.ErrorMsg);
 
         string m3u8 = HostStreamProxy(cache.Value);
+        if (string.IsNullOrEmpty(m3u8))
+            return OnError("qualitycap");
 
         if (play)
             return RedirectToPlay(m3u8);
@@ -499,6 +501,8 @@ public class HDVBController : BaseOnlineController
             return OnError(cache.ErrorMsg);
 
         string m3u8 = HostStreamProxy(cache.Value);
+        if (string.IsNullOrEmpty(m3u8))
+            return OnError("qualitycap");
 
         if (play)
             return Redirect(m3u8);

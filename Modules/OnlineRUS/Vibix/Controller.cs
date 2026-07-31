@@ -7,6 +7,7 @@ using Shared.Attributes;
 using Shared.Models.Base;
 using Shared.Models.Templates;
 using Shared.PlaywrightCore;
+using Shared.Services;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -93,15 +94,25 @@ public class VibixController : BaseOnlineController
 
                 foreach (var v in movie.voices)
                 {
-                    if (v.Value.Count > 0)
-                    {
-                        mtpl.Append(
-                            v.Key ?? movie.title,
-                            accsArgs(v.Value[0].link),
-                            streamquality: new StreamQualityTpl(v.Value, linkPredicate: accsArgs),
-                            vast: init.vast
-                        );
-                    }
+                    if (v.Value == null)
+                        continue;
+
+                    var allowedStreams = v.Value
+                        .Where(i => StreamQualityCap.Allows(i.quality, init.maxquality))
+                        .OrderByDescending(i => StreamQualityCap.TryParseHeight(i.quality, out int height) ? height : 0)
+                        .ToList();
+                    var streamquality = new StreamQualityTpl(allowedStreams, linkPredicate: accsArgs);
+                    var selected = streamquality.Firts();
+
+                    if (string.IsNullOrEmpty(selected?.link))
+                        continue;
+
+                    mtpl.Append(
+                        v.Key ?? movie.title,
+                        selected.link,
+                        streamquality: streamquality,
+                        vast: init.vast
+                    );
                 }
             }
 
@@ -166,18 +177,25 @@ public class VibixController : BaseOnlineController
                             }
                         }
 
-                        if (episode.streams.Count > 0)
-                        {
-                            etpl.Append(
-                                name,
-                                title ?? original_title,
-                                s,
-                                Regex.Match(name, "([0-9]+)").Groups[1].Value,
-                                accsArgs(episode.streams[0].link),
-                                streamquality: new StreamQualityTpl(episode.streams, linkPredicate: accsArgs),
-                                vast: init.vast
-                            );
-                        }
+                        var allowedStreams = episode.streams
+                            .Where(i => StreamQualityCap.Allows(i.quality, init.maxquality))
+                            .OrderByDescending(i => StreamQualityCap.TryParseHeight(i.quality, out int height) ? height : 0)
+                            .ToList();
+                        var streamquality = new StreamQualityTpl(allowedStreams, linkPredicate: accsArgs);
+                        var selected = streamquality.Firts();
+
+                        if (string.IsNullOrEmpty(selected?.link))
+                            continue;
+
+                        etpl.Append(
+                            name,
+                            title ?? original_title,
+                            s,
+                            Regex.Match(name, "([0-9]+)").Groups[1].Value,
+                            selected.link,
+                            streamquality: streamquality,
+                            vast: init.vast
+                        );
                     }
                 }
 
@@ -242,11 +260,19 @@ public class VibixController : BaseOnlineController
             decoded[i] = (byte)(decoded[i] ^ key[i % key.Length]);
 
         string m3u8 = Encoding.UTF8.GetString(decoded);
-        m3u8 = HlsPlaylistRewriter.Rewrite(
-            m3u8,
-            playlistUri,
-            streamUri => HostStreamProxy(streamUri, headers)
-        );
+        try
+        {
+            m3u8 = HlsPlaylistRewriter.Rewrite(
+                m3u8,
+                playlistUri,
+                streamUri => HostStreamProxy(streamUri, headers),
+                init.maxquality
+            );
+        }
+        catch (InvalidOperationException)
+        {
+            return StatusCode(502);
+        }
 
         return Content(m3u8, "application/vnd.apple.mpegurl");
     }

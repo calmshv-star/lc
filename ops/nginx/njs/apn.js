@@ -1,5 +1,6 @@
 import nodeCrypto from 'crypto';
 import fs from 'fs';
+import { filterPlaylistByHeight } from './hls-quality.js';
 
 var SECRET = fs.readFileSync('/etc/nginx/apn.secret', 'utf8').trim();
 
@@ -64,7 +65,8 @@ var PLUGINS = {
     showyeng: true,
     RutubeMovie: true,
     VkMovie: true,
-    CDNvideohub: true
+    CDNvideohub: true,
+    Kinotochka: true
 };
 
 var CACHEABLE_MEDIA_PLUGINS = {
@@ -509,27 +511,59 @@ function safeMetadataValue(value, maximumLength) {
 }
 
 function normalizeMetadata(plugin, source) {
-    if (plugin !== 'Spectre') {
-        return undefined;
-    }
-
     if (source === undefined || source === null) {
         return undefined;
     }
 
     if (typeof source !== 'object' ||
-        Array.isArray(source) ||
-        !safeMetadataValue(source.s, 128) ||
-        !safeMetadataValue(source.t, 128) ||
-        !safeMetadataValue(source.r, 16)) {
-        throw new Error('bad spectre metadata');
+        Array.isArray(source)) {
+        throw new Error('bad metadata');
     }
 
-    return {
-        s: source.s,
-        t: source.t,
-        r: source.r
-    };
+    var allowedKeys = { q: true, s: true, t: true, r: true };
+    for (var sourceKey in source) {
+        if (!Object.prototype.hasOwnProperty.call(source, sourceKey) ||
+            allowedKeys[sourceKey] !== true) {
+            throw new Error('bad metadata key');
+        }
+    }
+
+    var normalized = {};
+
+    if (source.q !== undefined) {
+        if (typeof source.q !== 'string' || !/^[1-9][0-9]{0,3}$/.test(source.q)) {
+            throw new Error('bad quality cap');
+        }
+
+        var qualityCap = Number(source.q);
+        if (!Number.isInteger(qualityCap) || qualityCap <= 0 || qualityCap > 4320) {
+            throw new Error('bad quality cap');
+        }
+
+        normalized.q = String(qualityCap);
+    }
+
+    var hasSpectreFields = source.s !== undefined ||
+        source.t !== undefined ||
+        source.r !== undefined;
+
+    if (plugin !== 'Spectre' && hasSpectreFields) {
+        throw new Error('unexpected spectre metadata');
+    }
+
+    if (plugin === 'Spectre' && hasSpectreFields) {
+        if (!safeMetadataValue(source.s, 128) ||
+            !safeMetadataValue(source.t, 128) ||
+            !safeMetadataValue(source.r, 16)) {
+            throw new Error('bad spectre metadata');
+        }
+
+        normalized.s = source.s;
+        normalized.t = source.t;
+        normalized.r = source.r;
+    }
+
+    return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
 function isAllohaPlugin(plugin) {
@@ -937,7 +971,11 @@ function rewritePlaylist(text, baseUrl, ctx) {
         throw new Error('not an HLS manifest');
     }
 
-    var lines = text.split(/\r?\n/);
+    var qualityCap = ctx.payload.m && ctx.payload.m.q
+        ? Number(ctx.payload.m.q)
+        : 0;
+    var filteredText = filterPlaylistByHeight(text, qualityCap);
+    var lines = filteredText.split(/\r?\n/);
     var nextIsManifest = false;
     var baseId = saveBase(ctx.contextId, ctx.exp, baseUrl);
 
@@ -1179,7 +1217,10 @@ async function fetchPlaylist(r, ctx) {
 async function touchSpectre(r, ctx) {
     if (ctx.payload.p !== 'Spectre' ||
         r.method !== 'GET' ||
-        !ctx.payload.m) {
+        !ctx.payload.m ||
+        !ctx.payload.m.s ||
+        !ctx.payload.m.t ||
+        !ctx.payload.m.r) {
         return;
     }
 

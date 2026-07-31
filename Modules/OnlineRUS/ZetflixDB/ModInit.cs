@@ -19,7 +19,8 @@ public class ModInit : IModuleLoaded, IModuleOnline
     {
         var online = new List<ModuleOnlineItem>();
 
-        if (args.kinopoisk_id > 0 && (conf.rhub || conf.priorityBrowser == "http" || PlaywrightBrowser.Status != PlaywrightStatus.disabled))
+        bool hasOverride = !string.IsNullOrEmpty(conf.overridehost) || conf.overridehosts?.Length > 0;
+        if (args.kinopoisk_id > 0 && (hasOverride || conf.rhub || conf.priorityBrowser == "http" || PlaywrightBrowser.Status != PlaywrightStatus.disabled))
             online.Add(new(conf));
 
         return online;
@@ -65,6 +66,8 @@ public class ModInit : IModuleLoaded, IModuleOnline
 
     string onlineApiQuality(EventOnlineApiQuality e)
     {
-        return e.balanser == "zetflixdb" ? " ~ 2160p" : null;
+        return e.balanser == "zetflixdb"
+            ? $" ~ {StreamQualityCap.DisplayMaximum(2160, conf.maxquality)}"
+            : null;
     }
 }

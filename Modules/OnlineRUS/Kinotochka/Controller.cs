@@ -192,12 +192,23 @@ public class KinotochkaController : BaseOnlineController
 
                     foreach (var l in cache.Value)
                     {
+                        var streamquality = BuildStreamQuality(l.file);
+                        var selected = streamquality.Firts();
+                        string link = selected?.link;
+
+                        if (string.IsNullOrEmpty(link) && !StreamQualityCap.IsEnabled(init.maxquality))
+                            link = HostStreamProxy(LegacyStream(l.file));
+
+                        if (string.IsNullOrEmpty(link))
+                            continue;
+
                         etpl.Append(
                             l.comment,
                             title,
                             s,
                             Regex.Match(l.comment, "^([0-9]+)").Groups[1].Value,
-                            HostStreamProxy(l.file),
+                            link,
+                            streamquality: streamquality.IsEmpty ? null : streamquality,
                             vast: init.vast
                         );
                     }
@@ -224,18 +235,7 @@ public class KinotochkaController : BaseOnlineController
 
                 await httpHydra.GetSpan(root.First.Value<string>("url"), addheaders: HeadersModel.Init("cookie", cookie), safety: !string.IsNullOrEmpty(cookie), spanAction: embed =>
                 {
-                    file = Rx.Match(embed, "id:\"playerjshd\", file:\"(https?://[^\"]+)\"");
-                    if (string.IsNullOrEmpty(file))
-                        return;
-
-                    foreach (string f in file.Split(",").Reverse())
-                    {
-                        if (string.IsNullOrWhiteSpace(f))
-                            continue;
-
-                        file = f;
-                        break;
-                    }
+                    file = Rx.Match(embed, "id:\"playerjshd\", file:\"([^\"]+)\"");
                 });
 
                 if (string.IsNullOrEmpty(file))
@@ -251,9 +251,21 @@ public class KinotochkaController : BaseOnlineController
             {
                 var mtpl = new MovieTpl(title, original_title, 1);
 
+                var streamquality = BuildStreamQuality(cache.Value.content);
+                var selected = streamquality.Firts();
+                string link = selected?.link;
+
+                if (string.IsNullOrEmpty(link) && !StreamQualityCap.IsEnabled(init.maxquality))
+                    link = HostStreamProxy(LegacyStream(cache.Value.content));
+
+                if (string.IsNullOrEmpty(link))
+                    return mtpl;
+
                 mtpl.Append(
                     "По умолчанию",
-                    HostStreamProxy(cache.Value.content),
+                    link,
+                    quality: selected?.quality,
+                    streamquality: streamquality.IsEmpty ? null : streamquality,
                     vast: init.vast
                 );
 
@@ -261,5 +273,48 @@ public class KinotochkaController : BaseOnlineController
             });
             #endregion
         }
+    }
+
+    StreamQualityTpl BuildStreamQuality(string file)
+    {
+        var parsed = new Dictionary<int, string>();
+
+        foreach (Match match in Regex.Matches(
+            file ?? string.Empty,
+            @"\[(?<quality>2160|1440|1080|720|480|360|240|144)p?\](?<url>https?://[^,\s\[|]+)",
+            RegexOptions.IgnoreCase))
+        {
+            if (!int.TryParse(match.Groups["quality"].Value, out int height) ||
+                !StreamQualityCap.Allows(height, init.maxquality))
+            {
+                continue;
+            }
+
+            parsed[height] = match.Groups["url"].Value;
+        }
+
+        var result = new StreamQualityTpl(parsed.Count);
+        foreach (var stream in parsed.OrderByDescending(i => i.Key))
+            result.Append(HostStreamProxy(stream.Value), $"{stream.Key}p");
+
+        return result;
+    }
+
+    static string LegacyStream(string file)
+    {
+        if (string.IsNullOrWhiteSpace(file))
+            return null;
+
+        foreach (string item in file.Split(',').Reverse())
+        {
+            string candidate = Regex.Replace(item.Trim(), @"^\[[^\]]+\]", string.Empty);
+            if (Uri.TryCreate(candidate, UriKind.Absolute, out Uri uri) &&
+                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            {
+                return uri.AbsoluteUri;
+            }
+        }
+
+        return null;
     }
 }
