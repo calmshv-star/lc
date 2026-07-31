@@ -200,7 +200,13 @@ public class VibixController : BaseOnlineController
         if (string.IsNullOrEmpty(uri))
             return OnError();
 
-        string origin = Regex.Match(uri, "^(https?://[^/]+)").Groups[1].Value;
+        if (!Uri.TryCreate(uri, UriKind.Absolute, out Uri playlistUri) ||
+            (playlistUri.Scheme != Uri.UriSchemeHttp && playlistUri.Scheme != Uri.UriSchemeHttps))
+        {
+            return OnError();
+        }
+
+        string origin = playlistUri.GetLeftPart(UriPartial.Authority);
 
         var headers = HeadersModel.Init(
             ("accept", "*/*"),
@@ -215,7 +221,9 @@ public class VibixController : BaseOnlineController
             () => await httpHydra.Get<JObject>(uri, addheaders: headers)
         );
 
-        if (!root.TryGetValue("p", out JToken pToken) || !root.TryGetValue("v", out JToken vToken))
+        if (root == null ||
+            !root.TryGetValue("p", out JToken pToken) ||
+            !root.TryGetValue("v", out JToken vToken))
             return OnError();
 
         int version = vToken.Value<int>();
@@ -234,7 +242,11 @@ public class VibixController : BaseOnlineController
             decoded[i] = (byte)(decoded[i] ^ key[i % key.Length]);
 
         string m3u8 = Encoding.UTF8.GetString(decoded);
-        m3u8 = Regex.Replace(m3u8, "(https://[^\n\r]+)", u => HostStreamProxy(u.Value, headers));
+        m3u8 = HlsPlaylistRewriter.Rewrite(
+            m3u8,
+            playlistUri,
+            streamUri => HostStreamProxy(streamUri, headers)
+        );
 
         return Content(m3u8, "application/vnd.apple.mpegurl");
     }

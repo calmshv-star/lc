@@ -16,6 +16,14 @@ namespace Alloha;
 
 public class AllohaController : BaseOnlineController<ModuleConf>
 {
+    const int EnglishOriginalTranslationId = 93;
+
+    // Direct API links are temporary. Keep the result long enough to absorb
+    // normal player fan-out, while avoiding the old 20-minute stale-link
+    // window. InvokeCacheResult already provides per-key single-flight, so a
+    // hot movie/translation causes at most one Direct API refresh per window.
+    const int StreamResultCacheMinutes = 5;
+
     static readonly HttpClient http2Client = FriendlyHttp.CreateHttp2Client();
 
     List<HeadersModel> bearer;
@@ -50,12 +58,17 @@ public class AllohaController : BaseOnlineController<ModuleConf>
 
     [HttpGet, Staticache(manually: true)]
     [Route("lite/alloha")]
+    [Route("lite/showyeng")]
     async public Task<ActionResult> Index(string orid, string imdb_id, long kinopoisk_id, string title, string original_title, byte serial, string original_language, short year, int t = -1, short s = -1, bool rjson = false, bool similar = false)
     {
+        bool englishOnly = IsShowyEngRequest();
+        if (englishOnly && !IsEnglishLanguage(original_language))
+            return OnError("original_language");
+
         if (string.IsNullOrEmpty(orid))
         {
             if (similar || (0 >= kinopoisk_id && string.IsNullOrEmpty(imdb_id)))
-                return await RouteToSpiderSearch(title);
+                return await RouteToSpiderSearch(title, englishOnly, original_language);
         }
 
         if (await IsRequestBlocked(rch: !string.IsNullOrEmpty(init.secret_token)))
@@ -88,6 +101,7 @@ public class AllohaController : BaseOnlineController<ModuleConf>
         #endregion
 
         MediaItem data = cache.Value.data;
+        string route = englishOnly ? "showyeng" : "alloha";
         string defaultargs = $"&orid={orid}&imdb_id={imdb_id}&kinopoisk_id={kinopoisk_id}&title={HttpUtility.UrlEncode(title)}&original_title={HttpUtility.UrlEncode(original_title)}&serial={serial}&year={year}&original_language={original_language}";
 
         if (cache.Value.data.category.slug is "movie" or "anime")
@@ -95,11 +109,17 @@ public class AllohaController : BaseOnlineController<ModuleConf>
             #region Фильм
             var mtpl = new MovieTpl(title, original_title);
             bool directors_cut = data.flags.directors_cut;
+            var translations = englishOnly
+                ? data.translations?.Where(x => x?.id == EnglishOriginalTranslationId).ToList()
+                : data.translations;
 
-            foreach (var translation in data.translations)
+            if (englishOnly && (translations == null || translations.Count == 0))
+                return OnError("translation");
+
+            foreach (var translation in translations)
             {
                 int trId = translation.id;
-                string link = $"{host}/lite/alloha/video?t={trId}&token_movie={data.token}" + defaultargs;
+                string link = $"{host}/lite/{route}/video?t={trId}&token_movie={data.token}" + defaultargs;
                 string streamlink = accsArgs($"{link.Replace("/video", "/video.m3u8")}&play=true");
 
                 bool uhd = translation.uhd && init.m4s;
@@ -136,12 +156,21 @@ public class AllohaController : BaseOnlineController<ModuleConf>
             if (s == -1)
             {
                 var tpl = new SeasonTpl(data.flags.uhd && init.m4s ? "2160p" : null);
+                var seasons = englishOnly
+                    ? data.seasons?
+                        .Where(x => x?.episodes?.Any(HasEnglishTranslation) == true)
+                        .OrderBy(x => x.season)
+                        .ToList()
+                    : data.seasons.OrderBy(x => x.season).ToList();
 
-                foreach (var season in data.seasons.OrderBy(x => x.season))
+                if (englishOnly && (seasons == null || seasons.Count == 0))
+                    return OnError("translation");
+
+                foreach (var season in seasons)
                 {
                     tpl.Append(
                         $"{season.season} сезон",
-                        $"{host}/lite/alloha?rjson={rjson}&s={season.season}{defaultargs}",
+                        $"{host}/lite/{route}?rjson={rjson}&s={season.season}{defaultargs}",
                         season.season.ToString()
                     );
                 }
@@ -154,16 +183,16 @@ public class AllohaController : BaseOnlineController<ModuleConf>
                 var vtpl = new VoiceTpl();
                 var temp_translation = new HashSet<int>();
 
-                int activTranslate = t;
+                int activTranslate = englishOnly ? EnglishOriginalTranslationId : t;
                 var selectedSeason = data.seasons?.FirstOrDefault(x => x.season == s);
                 if (selectedSeason == null)
                     return OnError("selectedSeason");
 
                 foreach (var episode in selectedSeason.episodes)
                 {
-                    foreach (var translation in episode.translations)
+                    foreach (var translation in episode.translations ?? new List<TranslationItem>())
                     {
-                        if (translation?.id > 0)
+                        if (translation?.id > 0 && (!englishOnly || translation.id == EnglishOriginalTranslationId))
                         {
                             if (temp_translation.Add(translation.id))
                             {
@@ -173,12 +202,15 @@ public class AllohaController : BaseOnlineController<ModuleConf>
                                 vtpl.Append(
                                     translation.name,
                                     activTranslate == translation.id,
-                                    $"{host}/lite/alloha?rjson={rjson}&s={s}&t={translation.id}{defaultargs}"
+                                    $"{host}/lite/{route}?rjson={rjson}&s={s}&t={translation.id}{defaultargs}"
                                 );
                             }
                         }
                     }
                 }
+
+                if (englishOnly && temp_translation.Count == 0)
+                    return OnError("translation");
                 #endregion
 
                 var etpl = new EpisodeTpl(vtpl);
@@ -189,7 +221,7 @@ public class AllohaController : BaseOnlineController<ModuleConf>
                         continue;
 
                     string episodeNum = episode.episode.ToString();
-                    string link = $"{host}/lite/alloha/video?t={activTranslate}&s={s}&e={episodeNum}&token_movie={data.token}" + defaultargs;
+                    string link = $"{host}/lite/{route}/video?t={activTranslate}&s={s}&e={episodeNum}&token_movie={data.token}" + defaultargs;
 
                     etpl.Append(
                         $"{episodeNum} серия",
@@ -213,12 +245,17 @@ public class AllohaController : BaseOnlineController<ModuleConf>
     [HttpGet]
     [Route("lite/alloha/video")]
     [Route("lite/alloha/video.m3u8")]
-    async public Task<ActionResult> Video(string token_movie, string title, string original_title, string t, int s, short e, bool play, bool directors_cut)
+    [Route("lite/showyeng/video")]
+    [Route("lite/showyeng/video.m3u8")]
+    async public Task<ActionResult> Video(string token_movie, string title, string original_title, string original_language, string t, int s, short e, bool play, bool directors_cut)
     {
+        if (IsShowyEngRequest() && (!IsEnglishLanguage(original_language) || t != EnglishOriginalTranslationId.ToString()))
+            return OnError("translation");
+
         if (await IsRequestBlocked(rch: !string.IsNullOrEmpty(init.secret_token), rch_check: !play))
             return badInitMsg;
 
-        var cache = await InvokeCacheResult<DirectData>($"alloha:view:stream:{init.secret_token}:{token_movie}:{t}:{s}:{e}:{init.m4s}:{directors_cut}", 20, async cacheEntry =>
+        var cache = await InvokeCacheResult<DirectData>($"alloha:view:stream:v2:{init.secret_token}:{token_movie}:{t}:{s}:{e}:{init.m4s}:{directors_cut}", StreamResultCacheMinutes, async cacheEntry =>
         {
             string userIp = requestInfo.IP;
             if (init.localip || init.streamproxy)
@@ -248,8 +285,11 @@ public class AllohaController : BaseOnlineController<ModuleConf>
             #endregion
 
             var root = await httpHydra.Get<DirectRoot>(uri.ToString(), safety: true);
-            if (root?.data == null)
-                return cacheEntry.Fail("data", refresh_proxy: true);
+            // Validate only the fresh Direct API response. Do not probe the
+            // CDN on cache hits: that would turn high viewer concurrency into
+            // extra origin traffic and weaken the cache's single-flight value.
+            if (!HasPlayableStreams(root?.data))
+                return cacheEntry.Fail("streams", refresh_proxy: true);
 
             return cacheEntry.Success(root.data);
         });
@@ -267,22 +307,26 @@ public class AllohaController : BaseOnlineController<ModuleConf>
         #endregion
 
         List<StreamQualityDto> streams = null;
+        HlsSource hlsSource = SelectHlsSource(data);
 
-        foreach (var hlsSource in data.file?.hlsSource ?? new List<HlsSource>())
+        if (hlsSource != null)
         {
-            // first or default
-            if (streams == null || hlsSource.@default)
+            streams = new List<StreamQualityDto>(6);
+
+            foreach (var q in hlsSource.quality ?? new Dictionary<string, string>())
             {
-                streams = new List<StreamQualityDto>(6);
+                if (string.IsNullOrWhiteSpace(q.Key) || !TryStreamUrl(q.Value, out string file))
+                    continue;
 
-                foreach (var q in hlsSource.quality ?? new Dictionary<string, string>())
+                if (init.reserve &&
+                    hlsSource.reserve != null &&
+                    hlsSource.reserve.TryGetValue(q.Key, out string reserve) &&
+                    TryStreamUrl(reserve, out string reserveUrl))
                 {
-                    string file = q.Value;
-                    if (init.reserve && hlsSource.reserve != null && hlsSource.reserve.TryGetValue(q.Key, out string reserve))
-                        file += " or " + reserve;
-
-                    streams.Add(new StreamQualityDto(HostStreamProxy(file), $"{q.Key}p"));
+                    file += " or " + reserveUrl;
                 }
+
+                streams.Add(new StreamQualityDto(HostStreamProxy(file), $"{q.Key}p"));
             }
         }
 
@@ -339,11 +383,63 @@ public class AllohaController : BaseOnlineController<ModuleConf>
     }
     #endregion
 
+
+    static bool HasPlayableStreams(DirectData data)
+    {
+        HlsSource source = SelectHlsSource(data);
+        if (source?.quality == null)
+            return false;
+
+        foreach (var stream in source.quality)
+        {
+            if (!string.IsNullOrWhiteSpace(stream.Key) && TryStreamUrl(stream.Value, out _))
+                return true;
+        }
+
+        return false;
+    }
+
+    static HlsSource SelectHlsSource(DirectData data)
+    {
+        HlsSource selected = null;
+
+        foreach (HlsSource source in data?.file?.hlsSource ?? new List<HlsSource>())
+        {
+            // Preserve the existing "first source, or last source marked as
+            // default" behavior while being robust to null API entries.
+            if (source != null && (selected == null || source.@default))
+                selected = source;
+        }
+
+        return selected;
+    }
+
+    static bool TryStreamUrl(string value, out string streamUrl)
+    {
+        streamUrl = value?.Trim();
+
+        if (!Uri.TryCreate(streamUrl, UriKind.Absolute, out Uri uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+            !string.IsNullOrEmpty(uri.UserInfo) ||
+            string.IsNullOrEmpty(uri.Host))
+        {
+            streamUrl = null;
+            return false;
+        }
+
+        return true;
+    }
+
     #region RouteToSpiderSearch
     [HttpGet, Staticache(manually: true)]
     [Route("lite/alloha-search")]
-    async public Task<ActionResult> RouteToSpiderSearch(string title)
+    [Route("lite/showyeng-search")]
+    async public Task<ActionResult> RouteToSpiderSearch(string title, bool showyeng = false, string original_language = null)
     {
+        bool englishOnly = showyeng || IsShowyEngRequest();
+        if (englishOnly && !IsEnglishLanguage(original_language))
+            return OnError("original_language", gbcache: false);
+
         if (string.IsNullOrWhiteSpace(title))
             return OnError("title", gbcache: false);
 
@@ -362,6 +458,8 @@ public class AllohaController : BaseOnlineController<ModuleConf>
         return ContentTpl(cache, () =>
         {
             var stpl = new SimilarTpl(cache.Value.Count);
+            string route = englishOnly ? "showyeng" : "alloha";
+            string languageArg = englishOnly ? $"&original_language={HttpUtility.UrlEncode(original_language)}" : string.Empty;
 
             foreach (var j in cache.Value)
             {
@@ -369,7 +467,7 @@ public class AllohaController : BaseOnlineController<ModuleConf>
                     j.name ?? j.original_name,
                     j.year.ToString(),
                     string.Empty,
-                    $"{host}/lite/alloha?orid={j.token}",
+                    $"{host}/lite/{route}?orid={j.token}{languageArg}",
                     PosterApi.Size(j.poster)
                 );
             }
@@ -378,4 +476,23 @@ public class AllohaController : BaseOnlineController<ModuleConf>
         });
     }
     #endregion
+
+    static bool HasEnglishTranslation(Episode episode)
+    {
+        return episode?.translations?.Any(x => x?.id == EnglishOriginalTranslationId) == true;
+    }
+
+    static bool IsEnglishLanguage(string originalLanguage)
+    {
+        if (string.IsNullOrWhiteSpace(originalLanguage))
+            return false;
+
+        string language = originalLanguage.Split('|', 2)[0].Trim();
+        return language.Equals("en", StringComparison.OrdinalIgnoreCase);
+    }
+
+    bool IsShowyEngRequest()
+    {
+        return HttpContext.Request.Path.StartsWithSegments("/lite/showyeng", StringComparison.OrdinalIgnoreCase);
+    }
 }

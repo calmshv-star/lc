@@ -12,6 +12,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web;
 
@@ -23,12 +24,19 @@ namespace Zetflix
 
         static string PHPSESSID = null;
 
+        const int BrowserCaptureConcurrency = 2;
+        static readonly TimeSpan BrowserCaptureQueueTimeout = TimeSpan.FromSeconds(8);
+        static readonly SemaphoreSlim BrowserCaptureLimiter = new(BrowserCaptureConcurrency, BrowserCaptureConcurrency);
+
         sealed class LiveMovieSource
         {
             public string title { get; set; }
             public Dictionary<int, string> qualitys { get; set; }
             public List<HeadersModel> headers { get; set; }
         }
+
+        static async ValueTask<bool> TryAcquireBrowserCaptureSlot()
+            => await BrowserCaptureLimiter.WaitAsync(BrowserCaptureQueueTimeout).ConfigureAwait(false);
 
         [HttpGet]
         [Route("lite/zetflix")]
@@ -96,8 +104,16 @@ namespace Zetflix
                     return result;
                 }
 
+                bool browserSlotAcquired = false;
                 try
                 {
+                    browserSlotAcquired = await TryAcquireBrowserCaptureSlot();
+                    if (!browserSlotAcquired)
+                    {
+                        log += "browser queue timeout\n";
+                        return null;
+                    }
+
                     using (var browser = new PlaywrightBrowser(init.priorityBrowser))
                     {
                         log += "browser init\n";
@@ -162,6 +178,11 @@ namespace Zetflix
                 {
                     log += $"\nex: {ex}\n";
                     return null;
+                }
+                finally
+                {
+                    if (browserSlotAcquired)
+                        BrowserCaptureLimiter.Release();
                 }
             });
 
@@ -340,15 +361,10 @@ namespace Zetflix
 
         async ValueTask<EmbedModel> CaptureLiveSerialEmbed(string ztfhost, long kinopoisk_id, int season)
         {
-            string memKey = $"zetflix:live_serial_tpl:v1:{kinopoisk_id}:{season}:{proxyManager?.CurrentProxyIp}";
-            if (!hybridCache.TryGetValue(memKey, out EmbedModel cache))
-            {
-                cache = await CaptureLiveSerialEmbedInternal(ztfhost, kinopoisk_id, season);
-                if (cache?.pl?.Count > 0 && !cache.movie)
-                    hybridCache.Set(memKey, cache, cacheTime(300));
-            }
-
-            return cache;
+            string memKey = $"zetflix:live_serial_tpl:v2:{kinopoisk_id}:{season}:{proxyManager?.CurrentProxyIp}";
+            return await InvokeCache(memKey, 2,
+                async () => await CaptureLiveSerialEmbedInternal(ztfhost, kinopoisk_id, season)
+            );
         }
 
         async ValueTask<EmbedModel> CaptureSyntheticSerialEmbed(string ztfhost, long id, long kinopoisk_id, int season)
@@ -538,8 +554,13 @@ namespace Zetflix
             }
             catch { }
 
+            bool browserSlotAcquired = false;
             try
             {
+                browserSlotAcquired = await TryAcquireBrowserCaptureSlot();
+                if (!browserSlotAcquired)
+                    return default;
+
                 using var browser = new PlaywrightBrowser(init.priorityBrowser);
                 var page = await browser.NewPageAsync(init.plugin, new Dictionary<string, string>()
                 {
@@ -608,6 +629,11 @@ namespace Zetflix
                 }
             }
             catch { }
+            finally
+            {
+                if (browserSlotAcquired)
+                    BrowserCaptureLimiter.Release();
+            }
 
             proxyManager?.Refresh();
             return default;
@@ -781,13 +807,10 @@ namespace Zetflix
         {
             var mtpl = new MovieTpl(title, original_title, 1);
 
-            string memKey = $"zetflix:live_movie:v4:{kinopoisk_id}:{season}:{proxyManager?.CurrentProxyIp}";
-            if (!hybridCache.TryGetValue(memKey, out List<LiveMovieSource> cache))
-            {
-                cache = await CaptureLiveMovieInternal(ztfhost, kinopoisk_id, season);
-                if (cache?.Count > 0)
-                    hybridCache.Set(memKey, cache, cacheTime(600));
-            }
+            string memKey = $"zetflix:live_movie:v5:{kinopoisk_id}:{season}:{proxyManager?.CurrentProxyIp}";
+            var cache = await InvokeCache(memKey, 2,
+                async () => await CaptureLiveMovieInternal(ztfhost, kinopoisk_id, season)
+            );
 
             if (cache == null || cache.Count == 0)
                 return mtpl;
@@ -854,8 +877,13 @@ namespace Zetflix
             }
             catch { }
 
+            bool browserSlotAcquired = false;
             try
             {
+                browserSlotAcquired = await TryAcquireBrowserCaptureSlot();
+                if (!browserSlotAcquired)
+                    return default;
+
                 using (var browser = new PlaywrightBrowser(init.priorityBrowser))
                 {
                     var page = await browser.NewPageAsync(init.plugin, new Dictionary<string, string>()
@@ -866,11 +894,21 @@ namespace Zetflix
                     if (page == null)
                         return default;
 
+                    List<HeadersModel> capturedRequestHeaders = null;
+
                     await page.RouteAsync("**/*", async route =>
                     {
                         try
                         {
-                            string url = route.Request.Url.Split("?")[0];
+                            string requestUrl = route.Request.Url;
+                            string url = requestUrl.Split("?")[0];
+
+                            if (requestUrl.Contains(".m3u", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var requestHeaders = await route.Request.AllHeadersAsync();
+                                capturedRequestHeaders = FilterStreamHeaders(requestHeaders);
+                            }
+
                             if (Regex.IsMatch(url, "\\.(woff2?|vtt|srt|css|svg|jpe?g|png|gif|webp|ico)$", RegexOptions.IgnoreCase))
                             {
                                 await route.AbortAsync();
@@ -885,9 +923,12 @@ namespace Zetflix
                     var qualitys = new Dictionary<int, string>();
                     List<HeadersModel> headers = null;
 
-                    bool captured = await CaptureMovieWithBrowser(page, playerUri, qualitys, () => headers = FilterStreamHeaders(page));
+                    bool captured = await CaptureMovieWithBrowser(page, playerUri, qualitys, () => headers = capturedRequestHeaders ?? FilterStreamHeaders(page));
                     if (!captured && !string.IsNullOrWhiteSpace(iframeUri))
-                        captured = await CaptureMovieWithBrowser(page, iframeUri, qualitys, () => headers = FilterStreamHeaders(page));
+                    {
+                        capturedRequestHeaders = null;
+                        captured = await CaptureMovieWithBrowser(page, iframeUri, qualitys, () => headers = capturedRequestHeaders ?? FilterStreamHeaders(page));
+                    }
 
                     if (!captured || qualitys.Count == 0)
                     {
@@ -895,16 +936,30 @@ namespace Zetflix
                         return default;
                     }
 
-                    proxyManager?.Success();
-                    return new List<LiveMovieSource>()
+                    var browserStreams = new List<LiveMovieSource>()
                     {
                         new LiveMovieSource() { title = "По умолчанию", qualitys = qualitys, headers = headers }
                     };
+
+                    var validBrowserStreams = await ValidateMovieManifests(browserStreams);
+                    if (validBrowserStreams == null || validBrowserStreams.Count == 0)
+                    {
+                        proxyManager?.Refresh();
+                        return default;
+                    }
+
+                    proxyManager?.Success();
+                    return validBrowserStreams;
                 }
             }
             catch
             {
                 return default;
+            }
+            finally
+            {
+                if (browserSlotAcquired)
+                    BrowserCaptureLimiter.Release();
             }
         }
 
@@ -923,7 +978,7 @@ namespace Zetflix
                 return badInitMsg;
 
             string ztfhost = await goHost(init.host);
-            var cache = await InvokeCache($"zetflix:live_serial:v8:{kinopoisk_id}:{s}:{e}:{t}:{proxyManager?.CurrentProxyIp}", 300,
+            var cache = await InvokeCache($"zetflix:live_serial:v9:{kinopoisk_id}:{s}:{e}:{t}:{proxyManager?.CurrentProxyIp}", 2,
                 async () => await CaptureLiveSerialEpisodeInternal(ztfhost, kinopoisk_id, s, t, e)
             );
 
@@ -1867,8 +1922,13 @@ namespace Zetflix
                 }
             }
 
+            bool browserSlotAcquired = false;
             try
             {
+                browserSlotAcquired = await TryAcquireBrowserCaptureSlot();
+                if (!browserSlotAcquired)
+                    return backhost;
+
                 using var browser = new PlaywrightBrowser(init.priorityBrowser);
                 var page = await browser.NewPageAsync(init.plugin, headers: Http.defaultFullHeaders, proxy: proxy_data).ConfigureAwait(false);
                 if (page != null)
@@ -1889,6 +1949,11 @@ namespace Zetflix
                 }
             }
             catch { }
+            finally
+            {
+                if (browserSlotAcquired)
+                    BrowserCaptureLimiter.Release();
+            }
 
             hybridCache.Set(memkey, string.Empty, DateTime.Now.AddMinutes(1));
 

@@ -18,6 +18,151 @@ public class HDVBController : BaseOnlineController
 {
     public HDVBController() : base(ModInit.conf) { }
 
+    sealed class SerialPlaylistCache
+    {
+        public List<Folder> playlist { get; init; }
+
+        public string href { get; init; }
+
+        public List<HeadersModel> header { get; init; }
+
+        public string revision { get; init; }
+    }
+
+    static bool IsValid(SerialPlaylistCache cache)
+    {
+        return cache?.playlist != null
+            && cache.playlist.Count > 0
+            && !string.IsNullOrWhiteSpace(cache.href)
+            && cache.header != null
+            && cache.header.Count > 0
+            && !string.IsNullOrWhiteSpace(cache.revision);
+    }
+
+    async ValueTask<(SerialPlaylistCache cache, string error)> GetSerialPlaylist(
+        string cacheKey,
+        string iframe,
+        string vid,
+        string staleRevision = null)
+    {
+        bool forceRefresh = !string.IsNullOrEmpty(staleRevision);
+
+        if (!forceRefresh
+            && hybridCache.TryGetValue(cacheKey, out SerialPlaylistCache cached)
+            && IsValid(cached))
+        {
+            return (cached, null);
+        }
+
+        // Several episodes share the same playlist and CSRF token. Serialise both
+        // the initial acquisition and stale-token refresh to avoid an upstream burst.
+        var semaphore = new SemaphorManager($"{cacheKey}:lock", TimeSpan.FromSeconds(30));
+
+        if (!await semaphore.WaitAsync())
+        {
+            if (hybridCache.TryGetValue(cacheKey, out SerialPlaylistCache current)
+                && IsValid(current)
+                && (!forceRefresh || !string.Equals(current.revision, staleRevision, StringComparison.Ordinal)))
+            {
+                return (current, null);
+            }
+
+            return (null, "playlist:lock");
+        }
+
+        try
+        {
+            if (hybridCache.TryGetValue(cacheKey, out SerialPlaylistCache current)
+                && IsValid(current)
+                && (!forceRefresh || !string.Equals(current.revision, staleRevision, StringComparison.Ordinal)))
+            {
+                // Another request may have refreshed this iframe while we waited.
+                return (current, null);
+            }
+
+        reset_playlist:
+
+            var iframeHeader = HeadersModel.Init(
+                ("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"),
+                ("sec-fetch-dest", "iframe"),
+                ("sec-fetch-mode", "navigate"),
+                ("sec-fetch-site", "cross-site")
+            );
+
+            string href = null, csrftoken = null, file = null;
+
+            await httpHydra.GetSpan(iframe, addheaders: iframeHeader, spanAction: html =>
+            {
+                href = Rx.Match(html, "\"href\":\"([^\"]+)\"");
+                csrftoken = Rx.Match(html, "\"key\":\"([^\"]+)\"")?.Replace("\\", "");
+                file = Rx.Match(html, "\"file\":\"([^\"]+)\"")?.Replace("\\", "");
+
+                if (file != null)
+                {
+                    file = Regex.Replace(file, "^/playlist/", "/");
+                    file = Regex.Replace(file, "\\.txt$", "");
+                }
+            });
+
+            if (string.IsNullOrWhiteSpace(href) || string.IsNullOrWhiteSpace(file) || string.IsNullOrWhiteSpace(csrftoken))
+            {
+                if (init.rhub && init.rhub_fallback)
+                {
+                    init.rhub = false;
+                    goto reset_playlist;
+                }
+
+                return (null, "playlist:init");
+            }
+
+            string origin = Regex.Match(iframe, "(https?://[^/]+)").Groups[1].Value;
+            var apiHeader = HeadersModel.Init(
+                ("accept", "*/*"),
+                ("origin", origin),
+                ("referer", $"{origin}/"),
+                ("sec-fetch-dest", "empty"),
+                ("sec-fetch-mode", "cors"),
+                ("sec-fetch-site", "same-site"),
+                ("x-csrf-token", csrftoken)
+            );
+
+            var playlist = await httpHydra.Post<List<Folder>>(
+                $"https://{vid}.{href}/playlist/{file}.txt",
+                "",
+                addheaders: apiHeader,
+                IgnoreDeserializeObject: true
+            );
+
+            if (playlist == null || playlist.Count == 0)
+            {
+                if (init.rhub && init.rhub_fallback)
+                {
+                    init.rhub = false;
+                    goto reset_playlist;
+                }
+
+                return (null, "playlist");
+            }
+
+            var fresh = new SerialPlaylistCache
+            {
+                playlist = playlist,
+                href = href,
+                header = apiHeader,
+                revision = Guid.NewGuid().ToString("N")
+            };
+
+            // This token is short-lived and must be replaceable immediately. Keep
+            // it in memory so Set overwrites the stale revision atomically.
+            hybridCache.Set(cacheKey, fresh, cacheTime(5), inmemory: true);
+            return (fresh, null);
+        }
+        finally
+        {
+            semaphore.Release();
+        }
+    }
+
     [HttpGet, Staticache(manually: true)]
     [Route("lite/hdvb")]
     async public Task<ActionResult> Index(long kinopoisk_id, string title, string original_title, short t = -1, short s = -1, bool rjson = false, bool similar = false)
@@ -291,84 +436,24 @@ public class HDVBController : BaseOnlineController
             string vid = "vid11";
 
             #region playlist
-            string mkey_playlist = $"video:view:playlist:{iframe}";
-            if (!hybridCache.TryGetValue(mkey_playlist, out (List<Folder> playlist, string href, List<HeadersModel> header) cache))
-            {
-                cache.header = HeadersModel.Init(
-                    ("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"),
-                    ("sec-fetch-dest", "iframe"),
-                    ("sec-fetch-mode", "navigate"),
-                    ("sec-fetch-site", "cross-site")
-                );
+            string mkey_playlist = $"video:view:playlist:v2:{iframe}";
+            var playlistResult = await GetSerialPlaylist(mkey_playlist, iframe, vid);
 
-            reset_playlist:
+            if (playlistResult.cache == null)
+                return result.Fail(playlistResult.error, refresh_proxy: true);
 
-                string href = null, csrftoken = null, file = null;
-
-                await httpHydra.GetSpan(iframe, addheaders: cache.header, spanAction: html =>
-                {
-                    href = Rx.Match(html, "\"href\":\"([^\"]+)\"");
-                    csrftoken = Rx.Match(html, "\"key\":\"([^\"]+)\"")?.Replace("\\", "");
-
-                    file = Rx.Match(html, "\"file\":\"([^\"]+)\"")?.Replace("\\", "");
-
-                    if (file != null)
-                    {
-                        file = Regex.Replace(file, "^/playlist/", "/");
-                        file = Regex.Replace(file, "\\.txt$", "");
-                    }
-                });
-
-                if (string.IsNullOrWhiteSpace(href) || string.IsNullOrWhiteSpace(file) || string.IsNullOrWhiteSpace(csrftoken))
-                {
-                    if (init.rhub && init.rhub_fallback)
-                    {
-                        init.rhub = false;
-                        goto reset_playlist;
-                    }
-
-                    return result.Fail("playlist:init", refresh_proxy: true);
-                }
-
-                string origin = Regex.Match(iframe, "(https?://[^/]+)").Groups[1].Value;
-
-                cache.header = HeadersModel.Init(
-                    ("accept", "*/*"),
-                    ("origin", origin),
-                    ("referer", $"{origin}/"),
-                    ("sec-fetch-dest", "empty"),
-                    ("sec-fetch-mode", "cors"),
-                    ("sec-fetch-site", "same-site"),
-                    ("x-csrf-token", csrftoken)
-                );
-
-                cache.playlist = await httpHydra.Post<List<Folder>>($"https://{vid}.{href}/playlist/{file}.txt", "", addheaders: cache.header, IgnoreDeserializeObject: true);
-
-                if (cache.playlist != null && cache.playlist.Count > 0)
-                {
-                    cache.href = href;
-                    hybridCache.Set(mkey_playlist, cache, cacheTime(40));
-                }
-                else
-                {
-                    if (init.rhub && init.rhub_fallback)
-                    {
-                        init.rhub = false;
-                        goto reset_playlist;
-                    }
-
-                    return result.Fail("playlist", refresh_proxy: true);
-                }
-            }
+            SerialPlaylistCache serialCache = playlistResult.cache;
             #endregion
 
             #region episode
-            if (cache.playlist == null || cache.playlist.Count == 0)
+            if (serialCache.playlist == null || serialCache.playlist.Count == 0)
                 return result.Fail("playlist:empty");
+
+            bool playlistRefreshed = false;
 
         reset_episode:
 
-            string episode = cache.playlist
+            string episode = serialCache.playlist
                 .FirstOrDefault(i => i.id == s)?.folder
                 .FirstOrDefault(i => i.episode == e)?.folder
                 .FirstOrDefault(i => i.title == t)?.file;
@@ -380,11 +465,23 @@ public class HDVBController : BaseOnlineController
                 episode = Regex.Replace(episode, "^/playlist/", "/");
                 episode = Regex.Replace(episode, "\\.txt$", "");
 
-                urim3u8 = await httpHydra.Post($"https://{vid}.{cache.href}/playlist/{episode}.txt", "", addheaders: cache.header);
+                urim3u8 = await httpHydra.Post($"https://{vid}.{serialCache.href}/playlist/{episode}.txt", "", addheaders: serialCache.header);
             }
 
             if (string.IsNullOrEmpty(urim3u8) || !urim3u8.Contains("/index.m3u8"))
             {
+                if (!playlistRefreshed)
+                {
+                    var refreshed = await GetSerialPlaylist(mkey_playlist, iframe, vid, serialCache.revision);
+
+                    if (refreshed.cache == null)
+                        return result.Fail(refreshed.error, refresh_proxy: true);
+
+                    serialCache = refreshed.cache;
+                    playlistRefreshed = true;
+                    goto reset_episode;
+                }
+
                 if (init.rhub && init.rhub_fallback)
                 {
                     init.rhub = false;

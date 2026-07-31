@@ -5,6 +5,7 @@ using Shared.Models.Events;
 using Shared.Models.Module;
 using Shared.Models.Module.Interfaces;
 using Shared.Services;
+using System;
 using System.Collections.Generic;
 using Shared;
 
@@ -16,10 +17,15 @@ public class ModInit : IModuleLoaded, IModuleOnline, IModuleOnlineSpider
 
     public List<ModuleOnlineItem> Invoke(HttpContext httpContext, RequestModel requestInfo, string host, OnlineEventsModel args)
     {
-        return new List<ModuleOnlineItem>()
+        var online = new List<ModuleOnlineItem>()
         {
             new(conf)
         };
+
+        if (CoreInit.conf.disableEng == false && IsEnglishLanguage(args.original_language))
+            online.Add(new(conf, plugin: "showyeng", name: "ShowyENG"));
+
+        return online;
     }
 
     public List<ModuleOnlineSpiderItem> Spider(HttpContext httpContext, RequestModel requestInfo, string host, OnlineSpiderModel args)
@@ -33,6 +39,7 @@ public class ModInit : IModuleLoaded, IModuleOnline, IModuleOnlineSpider
     public void Loaded(InitspaceModel baseconf)
     {
         CoreInit.conf.online.with_search.Add("alloha");
+        CoreInit.conf.online.with_search.Add("showyeng");
 
         updateConf();
         EventListener.UpdateInitFile += updateConf;
@@ -61,7 +68,7 @@ public class ModInit : IModuleLoaded, IModuleOnline, IModuleOnlineSpider
     {
         bool m4s = conf.m4s;
 
-        if (e.balanser == "alloha" && e.kitconf != null && e.kitconf.TryGetValue("Alloha", out JToken kit))
+        if (e.balanser is "alloha" or "showyeng" && e.kitconf != null && e.kitconf.TryGetValue("Alloha", out JToken kit))
         {
             if (kit["m4s"] != null)
                 m4s = kit.Value<bool>("m4s");
@@ -69,8 +76,17 @@ public class ModInit : IModuleLoaded, IModuleOnline, IModuleOnlineSpider
 
         return e.balanser switch
         {
-            "alloha" => (m4s ? " ~ 2160p" : " ~ 1080p"),
+            "alloha" or "showyeng" => (m4s ? " ~ 2160p" : " ~ 1080p"),
             _ => null
         };
+    }
+
+    static bool IsEnglishLanguage(string originalLanguage)
+    {
+        if (string.IsNullOrWhiteSpace(originalLanguage))
+            return false;
+
+        string language = originalLanguage.Split('|', 2)[0].Trim();
+        return language.Equals("en", StringComparison.OrdinalIgnoreCase);
     }
 }

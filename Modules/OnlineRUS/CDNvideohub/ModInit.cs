@@ -18,7 +18,7 @@ public class ModInit : IModuleLoaded, IModuleOnline
         var online = new List<ModuleOnlineItem>();
 
         if (args.kinopoisk_id > 0)
-            online.Add(new(conf, "cdnvideohub", "VideoHUB"));
+            online.Add(new(conf, "cdnvideohub", "CDN VideoHUB"));
 
         return online;
     }
