@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using Shared.Services;
@@ -13,10 +14,19 @@ public static class HlsPlaylistRewriter
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled
     );
 
-    static readonly Regex ResolutionRegex = new(
-        @"(?:^|,)\s*RESOLUTION\s*=\s*[""']?(?<width>[0-9]+)\s*x\s*(?<height>[0-9]+)[""']?",
+    static readonly Regex ResolutionValueRegex = new(
+        @"^(?<width>[0-9]+)[xX](?<height>[0-9]+)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled
     );
+
+    static readonly Regex Mp4aCodecRegex = new(
+        @"^mp4a(?:\.[0-9a-f]{2}(?:\.[0-9]+)?)?$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled
+    );
+
+    const int MaximumDimension = 65535;
+
+    readonly record struct HlsAttribute(string Value, bool Quoted);
 
     public static string Rewrite(
         string playlist,
@@ -108,8 +118,13 @@ public static class HlsPlaylistRewriter
             if (tag == "#EXT-X-STREAM-INF")
             {
                 int uriIndex = VariantUriIndex(lines, i);
-                if (TryResolutionHeight(line, out int height) &&
-                    StreamQualityCap.Allows(height, maxquality))
+                bool parsed = TryParseAttributeList(line, out Dictionary<string, HlsAttribute> attributes);
+                bool hasResolution = parsed && attributes.ContainsKey("RESOLUTION");
+                int height = 0;
+                bool validResolution = hasResolution && TryResolutionHeight(attributes, out height);
+                if (parsed &&
+                    ((validResolution && StreamQualityCap.Allows(height, maxquality)) ||
+                     (!hasResolution && IsAudioOnlyVariant(attributes))))
                 {
                     keptPrimary++;
                     output.Add(line);
@@ -124,7 +139,8 @@ public static class HlsPlaylistRewriter
 
             if (tag == "#EXT-X-I-FRAME-STREAM-INF")
             {
-                if (TryResolutionHeight(line, out int height) &&
+                if (TryParseAttributeList(line, out Dictionary<string, HlsAttribute> attributes) &&
+                    TryResolutionHeight(attributes, out int height) &&
                     StreamQualityCap.Allows(height, maxquality))
                 {
                     keptIframe++;
@@ -170,13 +186,147 @@ public static class HlsPlaylistRewriter
         throw new InvalidOperationException("HLS variant is missing its URI.");
     }
 
-    static bool TryResolutionHeight(string line, out int height)
+    static bool TryParseAttributeList(
+        string line,
+        out Dictionary<string, HlsAttribute> attributes)
+    {
+        attributes = new Dictionary<string, HlsAttribute>(StringComparer.OrdinalIgnoreCase);
+
+        int colon = line.IndexOf(':');
+        if (colon < 0)
+            return false;
+
+        ReadOnlySpan<char> text = line.AsSpan(colon + 1);
+        int cursor = 0;
+        SkipWhitespace(text, ref cursor);
+
+        if (cursor >= text.Length)
+            return false;
+
+        while (cursor < text.Length)
+        {
+            int keyStart = cursor;
+            while (cursor < text.Length && IsAttributeKeyCharacter(text[cursor]))
+                cursor++;
+
+            if (cursor == keyStart)
+                return false;
+
+            string key = text[keyStart..cursor].ToString();
+            SkipWhitespace(text, ref cursor);
+
+            if (cursor >= text.Length || text[cursor] != '=')
+                return false;
+
+            cursor++;
+            SkipWhitespace(text, ref cursor);
+            if (cursor >= text.Length)
+                return false;
+
+            bool quoted = text[cursor] == '"';
+            string value;
+
+            if (quoted)
+            {
+                char quote = text[cursor++];
+                int valueStart = cursor;
+                while (cursor < text.Length && text[cursor] != quote)
+                    cursor++;
+
+                if (cursor >= text.Length)
+                    return false;
+
+                value = text[valueStart..cursor].ToString();
+                cursor++;
+                SkipWhitespace(text, ref cursor);
+
+                if (cursor < text.Length && text[cursor] != ',')
+                    return false;
+            }
+            else
+            {
+                int valueStart = cursor;
+                while (cursor < text.Length && text[cursor] != ',')
+                {
+                    if (text[cursor] is '"' or '\'')
+                        return false;
+
+                    cursor++;
+                }
+
+                value = text[valueStart..cursor].Trim().ToString();
+                if (value.Length == 0)
+                    return false;
+            }
+
+            if (!attributes.TryAdd(key, new HlsAttribute(value, quoted)))
+                return false;
+
+            if (cursor >= text.Length)
+                return true;
+
+            cursor++;
+            SkipWhitespace(text, ref cursor);
+            if (cursor >= text.Length)
+                return false;
+        }
+
+        return attributes.Count > 0;
+    }
+
+    static void SkipWhitespace(ReadOnlySpan<char> text, ref int cursor)
+    {
+        while (cursor < text.Length && char.IsWhiteSpace(text[cursor]))
+            cursor++;
+    }
+
+    static bool IsAttributeKeyCharacter(char value)
+    {
+        return value is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '-';
+    }
+
+    static bool TryResolutionHeight(
+        Dictionary<string, HlsAttribute> attributes,
+        out int height)
     {
         height = 0;
-        Match match = ResolutionRegex.Match(line);
+        if (!attributes.TryGetValue("RESOLUTION", out HlsAttribute resolution) || resolution.Quoted)
+            return false;
+
+        Match match = ResolutionValueRegex.Match(resolution.Value);
         return match.Success &&
+            int.TryParse(match.Groups["width"].Value, out int width) &&
+            width is > 0 and <= MaximumDimension &&
             int.TryParse(match.Groups["height"].Value, out height) &&
-            height > 0;
+            height is > 0 and <= MaximumDimension;
+    }
+
+    static bool IsAudioOnlyVariant(Dictionary<string, HlsAttribute> attributes)
+    {
+        if (!attributes.TryGetValue("CODECS", out HlsAttribute codecsAttribute) ||
+            !codecsAttribute.Quoted ||
+            attributes.ContainsKey("VIDEO") ||
+            attributes.ContainsKey("FRAME-RATE") ||
+            attributes.ContainsKey("VIDEO-RANGE") ||
+            attributes.ContainsKey("HDCP-LEVEL") ||
+            attributes.ContainsKey("SUPPLEMENTAL-CODECS") ||
+            attributes.ContainsKey("REQ-VIDEO-LAYOUT"))
+        {
+            return false;
+        }
+
+        string[] values = codecsAttribute.Value.Split(',', StringSplitOptions.TrimEntries);
+        return values.Length > 0 && values.All(value => value.Length > 0 && IsAudioCodec(value));
+    }
+
+    static bool IsAudioCodec(string codec)
+    {
+        return Mp4aCodecRegex.IsMatch(codec) ||
+            codec.Equals("ac-3", StringComparison.OrdinalIgnoreCase) ||
+            codec.Equals("ec-3", StringComparison.OrdinalIgnoreCase) ||
+            codec.Equals("opus", StringComparison.OrdinalIgnoreCase) ||
+            codec.Equals("vorbis", StringComparison.OrdinalIgnoreCase) ||
+            codec.Equals("flac", StringComparison.OrdinalIgnoreCase);
     }
 
     static string RewriteLine(

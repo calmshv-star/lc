@@ -1108,6 +1108,7 @@ public class BaseController : Controller
 
         overridehost = overrideUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
         string uri = overridehost + HttpContext.Request.Path.Value + HttpContext.Request.QueryString.Value;
+        var upstreamRequestUri = new Uri(uri);
 
         string clientip = requestInfo.IP;
         if (requestInfo.Country == null)
@@ -1134,7 +1135,7 @@ public class BaseController : Controller
             string location = upstream.response.Headers.Location?.ToString();
             if (!string.IsNullOrWhiteSpace(location))
             {
-                if (Uri.TryCreate(overrideUri, location, out Uri redirectUri) &&
+                if (Uri.TryCreate(upstreamRequestUri, location, out Uri redirectUri) &&
                     redirectUri.GetLeftPart(UriPartial.Authority).Equals(overridehost, StringComparison.OrdinalIgnoreCase))
                 {
                     location = host.TrimEnd('/') + redirectUri.PathAndQuery + redirectUri.Fragment;

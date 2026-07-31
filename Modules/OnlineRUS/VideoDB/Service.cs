@@ -119,7 +119,7 @@ public struct VideoDBInvoke
                 }
 
                 var allowedStreams = streams
-                    .Where(i => StreamQualityCap.Allows(i.quality, maxquality))
+                    .Where(i => i != null && StreamQualityCap.Allows(i.quality, maxquality))
                     .OrderByDescending(i => StreamQualityCap.TryParseHeight(i.quality, out int height) ? height : 0)
                     .ToList();
 
@@ -247,7 +247,7 @@ public struct VideoDBInvoke
                         }
 
                         var allowedStreams = streams
-                            .Where(i => StreamQualityCap.Allows(i.quality, maxquality))
+                            .Where(i => i != null && StreamQualityCap.Allows(i.quality, maxquality))
                             .OrderByDescending(i => StreamQualityCap.TryParseHeight(i.quality, out int height) ? height : 0)
                             .ToList();
 

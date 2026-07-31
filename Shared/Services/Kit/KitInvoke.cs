@@ -19,6 +19,10 @@ public static class KitInvoke
                 handler(em);
         }
 
+        // LoadKitInit is trusted server policy.  A per-user kit may narrow a
+        // positive cap, but must never raise or disable it.
+        int policyMaxQuality = init.maxquality;
+
         if (!init.kit || appinit == null || string.IsNullOrEmpty(init.plugin) || !appinit.ContainsKey(init.plugin))
             return init;
 
@@ -34,6 +38,9 @@ public static class KitInvoke
             {
                 try
                 {
+                    if (prop.Name.Equals(nameof(BaseSettings.maxquality), StringComparison.OrdinalIgnoreCase))
+                        continue;
+
                     var propertyInfo = typeof(T).GetProperty(prop.Name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
                     if (propertyInfo?.CanWrite != true)
                         continue;
@@ -73,7 +80,6 @@ public static class KitInvoke
 
             update<string>("overridehost", v => init.overridehost = v);
             update<string>("overridepasswd", v => init.overridepasswd = v);
-            update<int>("maxquality", v => init.maxquality = v);
             if (userconf.ContainsKey("overridehosts"))
                 init.overridehosts = userconf["overridehosts"].ToObject<string[]>();
 
@@ -117,6 +123,24 @@ public static class KitInvoke
                 update<int>("cache_time", v => init.cache_time = v);
         }
 
+        var maxQualityProperty = userconf.Properties()
+            .FirstOrDefault(i => i.Name.Equals(nameof(BaseSettings.maxquality), StringComparison.OrdinalIgnoreCase));
+        if (maxQualityProperty != null)
+        {
+            try
+            {
+                init.maxquality = StreamQualityCap.ClampRequestedMaximum(policyMaxQuality, maxQualityProperty.Value.Value<int>());
+            }
+            catch
+            {
+                init.maxquality = StreamQualityCap.ClampRequestedMaximum(policyMaxQuality, init.maxquality);
+            }
+        }
+        else
+        {
+            init.maxquality = StreamQualityCap.ClampRequestedMaximum(policyMaxQuality, init.maxquality);
+        }
+
         init.IsKitConf = true;
 
         if (EventListener.LoadKit != null)
@@ -126,9 +150,13 @@ public static class KitInvoke
                 handler(em);
         }
 
-        if (func != null)
-            return func.Invoke(userconf, init, userconf.ToObject<T>());
+        T result = func != null
+            ? func.Invoke(userconf, init, userconf.ToObject<T>())
+            : init;
 
-        return init;
+        if (result != null)
+            result.maxquality = StreamQualityCap.ClampRequestedMaximum(policyMaxQuality, result.maxquality);
+
+        return result;
     }
 }

@@ -69,6 +69,8 @@ public static class FriendlyHttp
         if (MaxResponseContentBufferSize > 0)
             maxBufferSize = MaxResponseContentBufferSize;
 
+        bool effectiveAllowAutoRedirect = allowAutoRedirect && (handler?.AllowAutoRedirect ?? true);
+
         if (handler?.CookieContainer?.Count > 0 || Http.httpClientFactory == null)
         {
             disposeHttpClient = true;
@@ -78,7 +80,7 @@ public static class FriendlyHttp
                 Proxy = handler?.Proxy,
                 UseProxy = handler?.Proxy != null,
                 CookieContainer = handler?.CookieContainer ?? new CookieContainer(),
-                AllowAutoRedirect = allowAutoRedirect,
+                AllowAutoRedirect = effectiveAllowAutoRedirect,
                 AutomaticDecompression = DecompressionMethods.Brotli | DecompressionMethods.GZip | DecompressionMethods.Deflate,
                 ServerCertificateCustomValidationCallback = Http.AlwaysAllowCertificate
             })
@@ -100,7 +102,7 @@ public static class FriendlyHttp
 
                 if (findNoRedirectClient)
                 {
-                    if ((handler != null && handler.AllowAutoRedirect == false) || allowAutoRedirect == false)
+                    if (!effectiveAllowAutoRedirect)
                     {
                         targetClient = factoryClient switch
                         {
@@ -124,13 +126,19 @@ public static class FriendlyHttp
                 var address = webProxy.Address;
                 var credentials = webProxy.Credentials as NetworkCredential;
 
+                // HandlerOrNull creates a handler per request.  Set the
+                // effective redirect policy before caching the client so a
+                // credential-bearing request can never reuse a redirecting
+                // proxy client (or vice versa).
+                handler.AllowAutoRedirect = effectiveAllowAutoRedirect;
+
                 var key = new ProxyClientKey(
                     address.Host,
                     address.Port,
                     credentials?.UserName ?? string.Empty,
                     credentials?.Password ?? string.Empty,
                     maxBufferSize,
-                    handler?.AllowAutoRedirect == true
+                    effectiveAllowAutoRedirect
                 );
 
                 return _clients.GetOrAdd(

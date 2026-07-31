@@ -98,7 +98,7 @@ public class VibixController : BaseOnlineController
                         continue;
 
                     var allowedStreams = v.Value
-                        .Where(i => StreamQualityCap.Allows(i.quality, init.maxquality))
+                        .Where(i => i != null && StreamQualityCap.Allows(i.quality, init.maxquality))
                         .OrderByDescending(i => StreamQualityCap.TryParseHeight(i.quality, out int height) ? height : 0)
                         .ToList();
                     var streamquality = new StreamQualityTpl(allowedStreams, linkPredicate: accsArgs);
@@ -178,7 +178,7 @@ public class VibixController : BaseOnlineController
                         }
 
                         var allowedStreams = episode.streams
-                            .Where(i => StreamQualityCap.Allows(i.quality, init.maxquality))
+                            .Where(i => i != null && StreamQualityCap.Allows(i.quality, init.maxquality))
                             .OrderByDescending(i => StreamQualityCap.TryParseHeight(i.quality, out int height) ? height : 0)
                             .ToList();
                         var streamquality = new StreamQualityTpl(allowedStreams, linkPredicate: accsArgs);

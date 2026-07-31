@@ -299,7 +299,12 @@ public class BaseOnlineController<T> : BaseController where T : BaseSettings, IC
             return OnError(cache.ErrorMsg);
 
         if (cache.Value != null && IsOrigsourceRequest())
+        {
+            if (StreamQualityCap.IsEnabled(init.maxquality))
+                return OnError("qualitycap", gbcache: false, statusCode: 403);
+
             return Json(cache.Value);
+        }
 
         return ContentTo(html.Invoke());
     }
@@ -312,7 +317,12 @@ public class BaseOnlineController<T> : BaseController where T : BaseSettings, IC
             return OnError(cache.ErrorMsg);
 
         if (cache.Value != null && IsOrigsourceRequest())
+        {
+            if (StreamQualityCap.IsEnabled(init.maxquality))
+                return OnError("qualitycap", gbcache: false, statusCode: 403);
+
             return Json(cache.Value);
+        }
 
         return ContentTpl(tpl(), forceJson);
     }

@@ -45,6 +45,9 @@ namespace Zetflix
             if (kinopoisk_id == 0)
                 return OnError();
 
+            if (StreamQualityCap.IsEnabled(init.maxquality) && (origsource || orightml))
+                return OnError("qualitycap", gbcache: false, statusCode: 403);
+
             if (await IsRequestBlocked(rch: false))
                 return badInitMsg;
 
